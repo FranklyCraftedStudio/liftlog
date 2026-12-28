@@ -1,0 +1,266 @@
+import React, { useEffect, useState } from 'react';
+import { Bell, Check, Link2, Smartphone, Volume2, X } from 'lucide-react';
+import { DEFAULT_API_URL, REST_PRESETS } from '../config';
+import type { AppSettings } from '../types';
+import { playRestCompleteCue, triggerHaptic, unlockAudio } from '../utils/feedback';
+
+interface SettingsModalProps {
+  open: boolean;
+  settings: AppSettings;
+  pendingCount: number;
+  lastSyncAt: string | null;
+  onClose: () => void;
+  onSave: (next: AppSettings) => void;
+}
+
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  open,
+  settings,
+  pendingCount,
+  lastSyncAt,
+  onClose,
+  onSave,
+}) => {
+  const [apiUrl, setApiUrl] = useState(settings.apiUrl);
+  const [defaultRestSeconds, setDefaultRestSeconds] = useState(settings.defaultRestSeconds);
+  const [soundEnabled, setSoundEnabled] = useState(settings.soundEnabled);
+  const [hapticsEnabled, setHapticsEnabled] = useState(settings.hapticsEnabled);
+
+  useEffect(() => {
+    if (open) {
+      setApiUrl(settings.apiUrl);
+      setDefaultRestSeconds(settings.defaultRestSeconds);
+      setSoundEnabled(settings.soundEnabled);
+      setHapticsEnabled(settings.hapticsEnabled);
+    }
+  }, [open, settings]);
+
+  if (!open) return null;
+
+  const isMock = apiUrl.trim() === '';
+
+  const handleSave = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSave({
+      apiUrl: apiUrl.trim(),
+      defaultRestSeconds,
+      soundEnabled,
+      hapticsEnabled,
+    });
+    onClose();
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-40 flex items-end justify-center bg-black/75 backdrop-blur-xs sm:items-center sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="LiftLog Settings"
+        onClick={(e) => e.stopPropagation()}
+        className="animate-sheet-up pb-safe flex max-h-[92dvh] w-full max-w-lg flex-col rounded-t-3xl border border-zinc-800 bg-zinc-900 shadow-2xl sm:rounded-3xl"
+      >
+        <div className="shrink-0 border-b border-zinc-800/80 px-4 pb-3 pt-2.5">
+          <div className="mx-auto mb-2.5 h-1 w-10 rounded-full bg-zinc-700 sm:hidden" />
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-lg font-extrabold tracking-tight text-white">Settings</h2>
+              <p className="text-xs text-zinc-400">
+                Google Sheets sync &amp; rest timer preferences
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close Settings"
+              className="flex h-[44px] w-[44px] items-center justify-center rounded-xl bg-zinc-800/80 text-zinc-300 transition hover:text-white active:scale-95"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+        </div>
+
+        <form onSubmit={handleSave} className="app-scroll flex-1 space-y-5 px-4 py-4">
+          {/* Google Apps Script Endpoint */}
+          <div>
+            <div className="mb-1.5 flex items-center justify-between">
+              <label
+                htmlFor="api-url-input"
+                className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400"
+              >
+                <Link2 className="h-3.5 w-3.5 text-emerald-400" />
+                <span>Apps Script Web App URL</span>
+              </label>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                  isMock
+                    ? 'bg-zinc-800 text-zinc-300'
+                    : 'bg-emerald-500/15 text-emerald-300'
+                }`}
+              >
+                {isMock ? 'Mock Mode' : 'Live Sync'}
+              </span>
+            </div>
+
+            <div className="flex gap-2">
+              <input
+                id="api-url-input"
+                type="url"
+                value={apiUrl}
+                onChange={(e) => setApiUrl(e.target.value)}
+                placeholder="https://script.google.com/macros/s/.../exec"
+                className="min-h-[48px] min-w-0 flex-1 rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 text-sm text-white placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
+              />
+              {apiUrl ? (
+                <button
+                  type="button"
+                  onClick={() => setApiUrl('')}
+                  className="min-h-[48px] shrink-0 rounded-xl border border-zinc-700 bg-zinc-800 px-3 text-xs font-bold text-zinc-200 transition active:scale-95"
+                >
+                  Clear
+                </button>
+              ) : DEFAULT_API_URL ? (
+                <button
+                  type="button"
+                  onClick={() => setApiUrl(DEFAULT_API_URL)}
+                  className="min-h-[48px] shrink-0 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 text-xs font-bold text-emerald-300 transition active:scale-95"
+                >
+                  Default
+                </button>
+              ) : null}
+            </div>
+            <p className="mt-1.5 text-xs leading-relaxed text-zinc-500">
+              Leave empty to stay in Mock Mode. POST requests automatically use{' '}
+              <code className="rounded bg-zinc-800 px-1 py-0.5 text-[11px] text-zinc-300">
+                text/plain;charset=utf-8
+              </code>{' '}
+              to avoid CORS preflight issues with Google Apps Script.
+            </p>
+          </div>
+
+          {/* Default Rest Timer */}
+          <div>
+            <span className="mb-2 block text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+              Default Rest Timer
+            </span>
+            <div className="grid grid-cols-4 gap-2">
+              {REST_PRESETS.map((preset) => {
+                const active = defaultRestSeconds === preset.seconds;
+                return (
+                  <button
+                    key={preset.seconds}
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic(10, hapticsEnabled);
+                      setDefaultRestSeconds(preset.seconds);
+                    }}
+                    className={`min-h-[46px] rounded-xl border text-sm font-bold transition active:scale-95 ${
+                      active
+                        ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-300'
+                        : 'border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Audio & Haptic Cues */}
+          <div className="space-y-2.5">
+            <span className="block text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+              Feedback Cues
+            </span>
+
+            <button
+              type="button"
+              onClick={() => setSoundEnabled((prev) => !prev)}
+              className="flex min-h-[50px] w-full items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950/80 px-3.5 text-left"
+            >
+              <span className="flex items-center gap-2.5 text-sm font-semibold text-zinc-100">
+                <Volume2 className="h-4 w-4 text-emerald-400" />
+                <span>Rest Timer Chime</span>
+              </span>
+              <span
+                className={`inline-flex h-6 w-11 items-center rounded-full p-0.5 transition ${
+                  soundEnabled ? 'bg-emerald-500' : 'bg-zinc-700'
+                }`}
+              >
+                <span
+                  className={`h-5 w-5 rounded-full bg-white shadow-xs transition-transform ${
+                    soundEnabled ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setHapticsEnabled((prev) => !prev)}
+              className="flex min-h-[50px] w-full items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950/80 px-3.5 text-left"
+            >
+              <span className="flex items-center gap-2.5 text-sm font-semibold text-zinc-100">
+                <Smartphone className="h-4 w-4 text-emerald-400" />
+                <span>Haptic Vibration</span>
+              </span>
+              <span
+                className={`inline-flex h-6 w-11 items-center rounded-full p-0.5 transition ${
+                  hapticsEnabled ? 'bg-emerald-500' : 'bg-zinc-700'
+                }`}
+              >
+                <span
+                  className={`h-5 w-5 rounded-full bg-white shadow-xs transition-transform ${
+                    hapticsEnabled ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                unlockAudio();
+                playRestCompleteCue(soundEnabled, hapticsEnabled);
+              }}
+              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-zinc-800 bg-zinc-800/60 text-xs font-bold text-zinc-200 transition hover:bg-zinc-800 active:scale-95"
+            >
+              <Bell className="h-3.5 w-3.5 text-emerald-400" />
+              <span>Test Timer Chime &amp; Vibration</span>
+            </button>
+          </div>
+
+          {/* Sync Status Info */}
+          <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/60 px-3.5 py-2.5 text-xs text-zinc-400">
+            <div className="flex justify-between py-0.5">
+              <span>Offline Pending Queue</span>
+              <span className="font-semibold text-zinc-200">{pendingCount}</span>
+            </div>
+            <div className="flex justify-between py-0.5">
+              <span>Last Queue Sync</span>
+              <span className="font-semibold text-zinc-200">
+                {lastSyncAt
+                  ? new Date(lastSyncAt).toLocaleTimeString(undefined, {
+                      hour: 'numeric',
+                      minute: '2-digit',
+                    })
+                  : 'Not synced yet'}
+              </span>
+            </div>
+          </div>
+
+          {/* Save Button */}
+          <button
+            type="submit"
+            className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-base font-extrabold text-zinc-950 shadow-md shadow-emerald-500/20 transition hover:bg-emerald-400 active:scale-[0.98]"
+          >
+            <Check className="h-5 w-5" strokeWidth={3} />
+            <span>Save Settings</span>
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+};

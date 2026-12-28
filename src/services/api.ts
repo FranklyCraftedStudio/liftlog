@@ -1,0 +1,114 @@
+import { createMockQueue, getTodayISO, MOCK_EXERCISES } from '../config';
+import type { LogSetPayload, LogSetResponse, QueueApiResponse, QueueItem } from '../types';
+
+function normalizeQueueItem(raw: Partial<QueueItem>, index: number): QueueItem {
+  const num = (val: unknown, fallback: number): number => {
+    const parsed = Number(val);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+  };
+
+  return {
+    row: typeof raw.row === 'number' ? raw.row : undefined,
+    id: typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : `Q-${index + 1}`,
+    date: typeof raw.date === 'string' && raw.date.trim() ? raw.date.trim() : getTodayISO(),
+    muscleGroup:
+      typeof raw.muscleGroup === 'string' && raw.muscleGroup.trim()
+        ? raw.muscleGroup.trim()
+        : 'Other',
+    exercise:
+      typeof raw.exercise === 'string' && raw.exercise.trim()
+        ? raw.exercise.trim()
+        : 'Unnamed Exercise',
+    sets: Math.max(1, Math.round(num(raw.sets, 3))),
+    reps: Math.max(1, Math.round(num(raw.reps, 10))),
+    weight: num(raw.weight, 0),
+    notes: typeof raw.notes === 'string' ? raw.notes : '',
+  };
+}
+
+export async function fetchQueueAndExercises(apiUrl: string): Promise<QueueApiResponse> {
+  const trimmed = apiUrl.trim();
+  if (!trimmed) {
+    await new Promise((r) => setTimeout(r, 180));
+    return {
+      queue: createMockQueue(),
+      exercises: [...MOCK_EXERCISES],
+    };
+  }
+
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 15000);
+
+  try {
+    const res = await fetch(trimmed, {
+      method: 'GET',
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} while fetching queue`);
+    }
+
+    const data = (await res.json()) as Partial<QueueApiResponse>;
+    const queue = Array.isArray(data.queue)
+      ? data.queue.map((item, idx) => normalizeQueueItem(item, idx))
+      : [];
+
+    const rawExercises = Array.isArray(data.exercises)
+      ? data.exercises.filter((e): e is string => typeof e === 'string' && e.trim().length > 0)
+      : [];
+
+    // Include any queued exercise names in suggestions as well
+    const mergedSet = new Set<string>(rawExercises.map((e) => e.trim()));
+    for (const q of queue) {
+      mergedSet.add(q.exercise);
+    }
+
+    return {
+      queue,
+      exercises: Array.from(mergedSet),
+    };
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
+
+export async function postLoggedSet(
+  apiUrl: string,
+  payload: LogSetPayload
+): Promise<LogSetResponse> {
+  const trimmed = apiUrl.trim();
+  if (!trimmed) {
+    await new Promise((r) => setTimeout(r, 140));
+    return { ok: true, tab: 'Mock Mode', row: 0 };
+  }
+
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 15000);
+
+  try {
+    // CRITICAL: text/plain;charset=utf-8 avoids CORS preflight with Google Apps Script Web Apps
+    const res = await fetch(trimmed, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'text/plain;charset=utf-8',
+      },
+      body: JSON.stringify(payload),
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} while logging set`);
+    }
+
+    const data = (await res.json()) as LogSetResponse;
+    if (!data || data.ok !== true) {
+      throw new Error(data?.error || 'Apps Script returned an unsuccessful response');
+    }
+    return data;
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}

@@ -1,0 +1,75 @@
+import React from 'react';
+import { ClipboardCheck, ListChecks } from 'lucide-react';
+import type { ActiveTab } from '../types';
+
+interface BottomNavProps {
+  activeTab: ActiveTab;
+  queueCount: number;
+  sessionCount: number;
+  pendingCount: number;
+  onSelectTab: (tab: ActiveTab) => void;
+}
+
+export const BottomNav: React.FC<BottomNavProps> = ({
+  activeTab,
+  queueCount,
+  sessionCount,
+  pendingCount,
+  onSelectTab,
+}) => {
+  return (
+    <nav
+      aria-label="Primary Navigation"
+      className="pb-safe shrink-0 border-t border-zinc-800/90 bg-zinc-950/95 backdrop-blur-md"
+    >
+      <div className="mx-auto grid max-w-lg grid-cols-2 px-2 py-1.5">
+        <button
+          type="button"
+          onClick={() => onSelectTab('queue')}
+          className={`flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-xl transition active:scale-95 ${
+            activeTab === 'queue'
+              ? 'text-emerald-400'
+              : 'text-zinc-400 hover:text-zinc-200'
+          }`}
+        >
+          <div className="relative">
+            <ListChecks className="h-5 w-5" strokeWidth={activeTab === 'queue' ? 2.4 : 2} />
+            {queueCount > 0 && (
+              <span className="absolute -right-3.5 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-emerald-500 px-1 text-[10px] font-extrabold text-zinc-950">
+                {queueCount}
+              </span>
+            )}
+          </div>
+          <span className="text-[11px] font-bold tracking-wide">Queue</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onSelectTab('session')}
+          className={`flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-xl transition active:scale-95 ${
+            activeTab === 'session'
+              ? 'text-emerald-400'
+              : 'text-zinc-400 hover:text-zinc-200'
+          }`}
+        >
+          <div className="relative">
+            <ClipboardCheck
+              className="h-5 w-5"
+              strokeWidth={activeTab === 'session' ? 2.4 : 2}
+            />
+            {pendingCount > 0 ? (
+              <span className="absolute -right-3.5 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-400 px-1 text-[10px] font-extrabold text-zinc-950">
+                {pendingCount}
+              </span>
+            ) : sessionCount > 0 ? (
+              <span className="absolute -right-3.5 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-zinc-700 px-1 text-[10px] font-extrabold text-zinc-100">
+                {sessionCount}
+              </span>
+            ) : null}
+          </div>
+          <span className="text-[11px] font-bold tracking-wide">Session Log</span>
+        </button>
+      </div>
+    </nav>
+  );
+};

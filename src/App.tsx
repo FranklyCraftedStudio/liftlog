@@ -1,0 +1,641 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { CheckCircle2, CloudUpload, Plus, RefreshCw } from 'lucide-react';
+import { AddExerciseSheet } from './components/AddExerciseSheet';
+import { BottomNav } from './components/BottomNav';
+import { HeaderBar } from './components/HeaderBar';
+import { QueueCard } from './components/QueueCard';
+import { RestTimerBanner, type RestTimerState } from './components/RestTimerBanner';
+import { SessionLogView } from './components/SessionLogView';
+import { SettingsModal } from './components/SettingsModal';
+import { Toast } from './components/Toast';
+import { fetchQueueAndExercises, postLoggedSet } from './services/api';
+import type {
+  ActiveTab,
+  AppSettings,
+  LogSetPayload,
+  OfflineQueueEntry,
+  QueueItem,
+  SessionLogEntry,
+  ToastMessage,
+} from './types';
+import { playLogConfirmCue, triggerHaptic, unlockAudio } from './utils/feedback';
+import {
+  loadCachedExercises,
+  loadCachedQueue,
+  loadLastSyncAt,
+  loadOfflineQueue,
+  loadSessionLog,
+  loadSettings,
+  saveCachedExercises,
+  saveCachedQueue,
+  saveLastSyncAt,
+  saveOfflineQueue,
+  saveSessionLog,
+  saveSettings,
+} from './utils/storage';
+
+function makeLocalId(): string {
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+const INITIAL_TIMER: RestTimerState = {
+  active: false,
+  totalSeconds: 90,
+  endTime: null,
+  remainingMs: 0,
+  paused: false,
+  completed: false,
+};
+
+export function App() {
+  const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
+  const [queue, setQueue] = useState<QueueItem[]>(() => loadCachedQueue() ?? []);
+  const [exercises, setExercises] = useState<string[]>(() => loadCachedExercises());
+  const [sessionLog, setSessionLog] = useState<SessionLogEntry[]>(() => loadSessionLog());
+  const [offlineQueue, setOfflineQueue] = useState<OfflineQueueEntry[]>(() =>
+    loadOfflineQueue()
+  );
+  const [lastSyncAt, setLastSyncAt] = useState<string | null>(() => loadLastSyncAt());
+
+  const [activeTab, setActiveTab] = useState<ActiveTab>('queue');
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [isRetryingOffline, setIsRetryingOffline] = useState<boolean>(false);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState<boolean>(() => loadCachedQueue() !== null);
+
+  const [showAddSheet, setShowAddSheet] = useState<boolean>(false);
+  const [showSettings, setShowSettings] = useState<boolean>(false);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+  const [restTimer, setRestTimer] = useState<RestTimerState>(INITIAL_TIMER);
+
+  const toastTimerRef = useRef<number | null>(null);
+  const retryingRef = useRef<boolean>(false);
+
+  const isMockMode = settings.apiUrl.trim() === '';
+
+  const showToast = useCallback(
+    (message: string, variant: ToastMessage['variant'] = 'success') => {
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      setToast({ id: makeLocalId(), message, variant });
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast(null);
+        toastTimerRef.current = null;
+      }, 3000);
+    },
+    []
+  );
+
+  // Persist local caches whenever state updates
+  useEffect(() => {
+    saveCachedQueue(queue);
+  }, [queue]);
+
+  useEffect(() => {
+    saveCachedExercises(exercises);
+  }, [exercises]);
+
+  useEffect(() => {
+    saveSessionLog(sessionLog);
+  }, [sessionLog]);
+
+  useEffect(() => {
+    saveOfflineQueue(offlineQueue);
+  }, [offlineQueue]);
+
+  // Start or reset rest timer
+  const startRestTimer = useCallback((seconds: number) => {
+    const ms = seconds * 1000;
+    setRestTimer({
+      active: true,
+      totalSeconds: seconds,
+      endTime: Date.now() + ms,
+      remainingMs: ms,
+      paused: false,
+      completed: false,
+    });
+  }, []);
+
+  const handleTogglePauseTimer = useCallback(() => {
+    setRestTimer((prev) => {
+      if (!prev.active || prev.completed) return prev;
+      if (prev.paused) {
+        return {
+          ...prev,
+          paused: false,
+          endTime: Date.now() + prev.remainingMs,
+        };
+      }
+      const left = Math.max(0, (prev.endTime ?? Date.now()) - Date.now());
+      return {
+        ...prev,
+        paused: true,
+        endTime: null,
+        remainingMs: left,
+      };
+    });
+  }, []);
+
+  const handleAdd30sTimer = useCallback(() => {
+    setRestTimer((prev) => {
+      if (!prev.active) return prev;
+      if (prev.completed) {
+        return {
+          active: true,
+          totalSeconds: 30,
+          endTime: Date.now() + 30_000,
+          remainingMs: 30_000,
+          paused: false,
+          completed: false,
+        };
+      }
+      if (prev.paused) {
+        const nextMs = prev.remainingMs + 30_000;
+        return {
+          ...prev,
+          totalSeconds: Math.max(prev.totalSeconds, Math.ceil(nextMs / 1000)),
+          remainingMs: nextMs,
+        };
+      }
+      const left = Math.max(0, (prev.endTime ?? Date.now()) - Date.now());
+      const nextMs = left + 30_000;
+      return {
+        ...prev,
+        totalSeconds: Math.max(prev.totalSeconds, Math.ceil(nextMs / 1000)),
+        endTime: Date.now() + nextMs,
+        remainingMs: nextMs,
+      };
+    });
+  }, []);
+
+  const handleSkipTimer = useCallback(() => {
+    setRestTimer(INITIAL_TIMER);
+  }, []);
+
+  const handleCompleteTimer = useCallback(() => {
+    setRestTimer((prev) => ({
+      ...prev,
+      paused: false,
+      completed: true,
+      endTime: null,
+      remainingMs: 0,
+    }));
+  }, []);
+
+  // Retry pending offline payloads
+  const retryOfflineQueue = useCallback(
+    async (silent = false) => {
+      if (retryingRef.current) return;
+      const currentPending = loadOfflineQueue();
+      if (currentPending.length === 0) return;
+
+      const trimmedUrl = settings.apiUrl.trim();
+      if (!trimmedUrl) {
+        // Switched back to Mock Mode: resolve pending items locally as mock
+        setOfflineQueue([]);
+        setSessionLog((prev) =>
+          prev.map((entry) =>
+            entry.status === 'pending'
+              ? { ...entry, status: 'mock', tab: 'Mock Mode', lastError: undefined }
+              : entry
+          )
+        );
+        if (!silent) showToast('Resolved pending sets in Mock Mode', 'info');
+        return;
+      }
+
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        if (!silent) showToast('Still offline — will auto-sync when connected', 'warning');
+        return;
+      }
+
+      retryingRef.current = true;
+      setIsRetryingOffline(true);
+
+      const remaining: OfflineQueueEntry[] = [];
+      let syncedCount = 0;
+
+      for (const item of currentPending) {
+        try {
+          const res = await postLoggedSet(trimmedUrl, item.payload);
+          syncedCount += 1;
+          setSessionLog((prev) =>
+            prev.map((entry) =>
+              entry.localId === item.localId
+                ? {
+                    ...entry,
+                    status: 'synced',
+                    tab: res.tab,
+                    row: res.row,
+                    lastError: undefined,
+                  }
+                : entry
+            )
+          );
+        } catch (err) {
+          remaining.push(item);
+          const msg = err instanceof Error ? err.message : 'Sync failed';
+          setSessionLog((prev) =>
+            prev.map((entry) =>
+              entry.localId === item.localId ? { ...entry, lastError: msg } : entry
+            )
+          );
+        }
+      }
+
+      setOfflineQueue(remaining);
+      retryingRef.current = false;
+      setIsRetryingOffline(false);
+
+      if (syncedCount > 0 && remaining.length === 0) {
+        showToast(
+          `Synced ${syncedCount} pending set${syncedCount === 1 ? '' : 's'}!`,
+          'success'
+        );
+      } else if (syncedCount > 0 && remaining.length > 0) {
+        showToast(
+          `Synced ${syncedCount}, ${remaining.length} still pending`,
+          'warning'
+        );
+      } else if (!silent && remaining.length > 0) {
+        showToast('Sync failed — still saved offline', 'warning');
+      }
+    },
+    [settings.apiUrl, showToast]
+  );
+
+  // Fetch queue + exercise list from Apps Script or Mock Mode
+  const syncQueue = useCallback(
+    async (overrideUrl?: string, announce = false) => {
+      const targetUrl = overrideUrl !== undefined ? overrideUrl : settings.apiUrl;
+      setIsSyncing(true);
+      try {
+        const data = await fetchQueueAndExercises(targetUrl);
+        setQueue(data.queue);
+        if (data.exercises.length > 0) {
+          setExercises(data.exercises);
+        }
+        const nowIso = new Date().toISOString();
+        setLastSyncAt(nowIso);
+        saveLastSyncAt(nowIso);
+        setHasLoadedOnce(true);
+
+        if (announce) {
+          showToast(
+            targetUrl.trim() === ''
+              ? 'Loaded Mock Mode queue'
+              : `Synced ${data.queue.length} queued set${data.queue.length === 1 ? '' : 's'}`,
+            'info'
+          );
+        }
+      } catch (err) {
+        setHasLoadedOnce(true);
+        const message =
+          err instanceof Error && err.name === 'AbortError'
+            ? 'Sync timed out — showing cached queue'
+            : 'Could not reach Sheets — showing cached queue';
+        showToast(message, 'warning');
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [settings.apiUrl, showToast]
+  );
+
+  // Initial load: fetch queue & auto-flush any pending offline sets if online
+  useEffect(() => {
+    void syncQueue(settings.apiUrl, false);
+    if (
+      settings.apiUrl.trim() !== '' &&
+      typeof navigator !== 'undefined' &&
+      navigator.onLine &&
+      loadOfflineQueue().length > 0
+    ) {
+      void retryOfflineQueue(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Online/offline listeners + auto-retry when coming back online
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOnline(true);
+      void retryOfflineQueue(false);
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [retryOfflineQueue]);
+
+  // Core Log Set handler (works for both Queue cards and Add Exercise sheet)
+  const handleLogSet = useCallback(
+    (payload: LogSetPayload, removeQueueId?: string) => {
+      unlockAudio();
+      playLogConfirmCue(settings.soundEnabled, settings.hapticsEnabled);
+
+      // 1. Optimistically remove card from queue
+      if (removeQueueId) {
+        setQueue((prev) => prev.filter((item) => item.id !== removeQueueId));
+      }
+
+      // 2. Start Rest Timer immediately
+      startRestTimer(settings.defaultRestSeconds);
+
+      // 3. Optimistically record in Session Log
+      const localId = makeLocalId();
+      const mock = settings.apiUrl.trim() === '';
+      const initialEntry: SessionLogEntry = {
+        localId,
+        loggedAt: new Date().toISOString(),
+        payload,
+        status: mock ? 'mock' : 'pending',
+        tab: mock ? 'Mock Mode' : undefined,
+      };
+      setSessionLog((prev) => [initialEntry, ...prev]);
+
+      // 4. Mock Mode fast path
+      if (mock) {
+        showToast('Logged (Mock Mode)', 'success');
+        void postLoggedSet('', payload);
+        return;
+      }
+
+      // 5. Offline fast path
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        const offlineEntry: OfflineQueueEntry = {
+          localId,
+          queuedAt: new Date().toISOString(),
+          payload,
+        };
+        setOfflineQueue((prev) => [...prev, offlineEntry]);
+        showToast('Offline — saved locally to retry', 'warning');
+        return;
+      }
+
+      // 6. Live Google Apps Script POST
+      showToast(`Logging ${payload.exercise}...`, 'info');
+      void postLoggedSet(settings.apiUrl, payload)
+        .then((res) => {
+          setSessionLog((prev) =>
+            prev.map((entry) =>
+              entry.localId === localId
+                ? {
+                    ...entry,
+                    status: 'synced',
+                    tab: res.tab,
+                    row: res.row,
+                    lastError: undefined,
+                  }
+                : entry
+            )
+          );
+          showToast(
+            res.tab ? `Logged to ${res.tab}` : 'Logged to Google Sheets',
+            'success'
+          );
+        })
+        .catch((err) => {
+          const msg = err instanceof Error ? err.message : 'Network error';
+          setOfflineQueue((prev) => [
+            ...prev,
+            { localId, queuedAt: new Date().toISOString(), payload },
+          ]);
+          setSessionLog((prev) =>
+            prev.map((entry) =>
+              entry.localId === localId
+                ? { ...entry, status: 'pending', lastError: msg }
+                : entry
+            )
+          );
+          showToast('Sync failed — saved offline to retry', 'warning');
+        });
+    },
+    [settings, showToast, startRestTimer]
+  );
+
+  const handleRefresh = useCallback(() => {
+    triggerHaptic(12, settings.hapticsEnabled);
+    if (offlineQueue.length > 0 && !isMockMode && isOnline) {
+      void retryOfflineQueue(true);
+    }
+    void syncQueue(settings.apiUrl, true);
+  }, [
+    isMockMode,
+    isOnline,
+    offlineQueue.length,
+    retryOfflineQueue,
+    settings.apiUrl,
+    settings.hapticsEnabled,
+    syncQueue,
+  ]);
+
+  const handleSaveSettings = useCallback(
+    (next: AppSettings) => {
+      const urlChanged = next.apiUrl.trim() !== settings.apiUrl.trim();
+      setSettings(next);
+      saveSettings(next);
+      showToast(
+        next.apiUrl.trim() === '' ? 'Settings saved (Mock Mode)' : 'Settings saved',
+        'success'
+      );
+      if (urlChanged) {
+        void syncQueue(next.apiUrl, true);
+      }
+    },
+    [settings.apiUrl, showToast, syncQueue]
+  );
+
+  const handleClearSession = useCallback(() => {
+    triggerHaptic(15, settings.hapticsEnabled);
+    setSessionLog([]);
+    showToast('Session log cleared', 'info');
+  }, [settings.hapticsEnabled, showToast]);
+
+  return (
+    <div className="flex h-[100dvh] w-full flex-col overflow-hidden bg-zinc-950 text-zinc-50">
+      <HeaderBar
+        isMockMode={isMockMode}
+        isOnline={isOnline}
+        isSyncing={isSyncing}
+        pendingCount={offlineQueue.length}
+        onRefresh={handleRefresh}
+        onRetryOffline={() => void retryOfflineQueue(false)}
+        onOpenSettings={() => setShowSettings(true)}
+      />
+
+      <Toast toast={toast} />
+
+      {/* Main Scroll Area */}
+      <main className="app-scroll relative flex-1">
+        <div className="mx-auto max-w-lg px-3 pb-24 pt-3.5">
+          {activeTab === 'queue' ? (
+            <div className="space-y-3.5">
+              {/* Offline Pending Retry Banner on Home */}
+              {offlineQueue.length > 0 && (
+                <div className="flex items-center justify-between gap-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-amber-300">
+                      {offlineQueue.length} unsent set
+                      {offlineQueue.length === 1 ? '' : 's'}
+                    </p>
+                    <p className="text-xs text-amber-200/80">
+                      Saved locally — retries automatically online.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void retryOfflineQueue(false)}
+                    disabled={isRetryingOffline}
+                    className="flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 text-xs font-extrabold text-zinc-950 transition active:scale-95 disabled:opacity-60"
+                  >
+                    <CloudUpload className="h-4 w-4" />
+                    <span>{isRetryingOffline ? 'Syncing...' : 'Retry Sync'}</span>
+                  </button>
+                </div>
+              )}
+
+              {/* Queue Cards or Empty / Loading State */}
+              {!hasLoadedOnce && isSyncing ? (
+                <div className="space-y-3.5">
+                  {[0, 1].map((n) => (
+                    <div
+                      key={n}
+                      className="h-64 animate-pulse rounded-2xl border border-zinc-800/80 bg-zinc-900/70"
+                    />
+                  ))}
+                </div>
+              ) : queue.length === 0 ? (
+                <div className="flex flex-col items-center justify-center rounded-3xl border border-zinc-800/90 bg-zinc-900/70 px-6 py-14 text-center">
+                  <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl border border-emerald-500/30 bg-emerald-500/15 text-emerald-400">
+                    <CheckCircle2 className="h-9 w-9" />
+                  </div>
+                  <h2 className="text-xl font-extrabold tracking-tight text-white">
+                    All sets logged!
+                  </h2>
+                  <p className="mt-1.5 max-w-xs text-sm text-zinc-400">
+                    {isMockMode
+                      ? 'Great workout. Add an extra exercise or refresh to reload the sample mock queue.'
+                      : 'Your workout queue is clear. Add an ad-hoc exercise or refresh to check for new sets.'}
+                  </p>
+
+                  <div className="mt-6 flex w-full max-w-xs flex-col gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowAddSheet(true)}
+                      className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-sm font-extrabold text-zinc-950 shadow-md shadow-emerald-500/20 transition hover:bg-emerald-400 active:scale-[0.98]"
+                    >
+                      <Plus className="h-5 w-5" strokeWidth={2.8} />
+                      <span>Add Ad-Hoc Exercise</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleRefresh}
+                      disabled={isSyncing}
+                      className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-zinc-800/80 px-4 text-sm font-bold text-zinc-100 transition hover:bg-zinc-800 active:scale-[0.98] disabled:opacity-60"
+                    >
+                      <RefreshCw
+                        className={`h-4 w-4 text-emerald-400 ${
+                          isSyncing ? 'animate-spin' : ''
+                        }`}
+                      />
+                      <span>{isMockMode ? 'Reload Mock Queue' : 'Refresh Queue'}</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                queue.map((item) => (
+                  <QueueCard
+                    key={`${item.id}-${item.row ?? 'x'}`}
+                    item={item}
+                    hapticsEnabled={settings.hapticsEnabled}
+                    onLogSet={(payload, queueId) => handleLogSet(payload, queueId)}
+                  />
+                ))
+              )}
+            </div>
+          ) : (
+            <SessionLogView
+              entries={sessionLog}
+              pendingCount={offlineQueue.length}
+              isRetrying={isRetryingOffline}
+              onRetryOffline={() => void retryOfflineQueue(false)}
+              onClearSession={handleClearSession}
+            />
+          )}
+        </div>
+      </main>
+
+      {/* Floating "+ Add Exercise" Button */}
+      {activeTab === 'queue' && (
+        <div className="pointer-events-none relative mx-auto w-full max-w-lg">
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic(12, settings.hapticsEnabled);
+              setShowAddSheet(true);
+            }}
+            aria-label="Add Exercise"
+            className="pointer-events-auto absolute bottom-3.5 right-3.5 z-20 flex min-h-[52px] items-center gap-2 rounded-full border border-emerald-400/40 bg-emerald-500 px-4 text-sm font-extrabold text-zinc-950 shadow-xl shadow-emerald-950/60 transition hover:bg-emerald-400 active:scale-95"
+          >
+            <Plus className="h-5 w-5" strokeWidth={3} />
+            <span>Add Exercise</span>
+          </button>
+        </div>
+      )}
+
+      {/* Sticky Rest Timer Banner */}
+      <RestTimerBanner
+        timer={restTimer}
+        soundEnabled={settings.soundEnabled}
+        hapticsEnabled={settings.hapticsEnabled}
+        onSelectPreset={startRestTimer}
+        onTogglePause={handleTogglePauseTimer}
+        onAdd30s={handleAdd30sTimer}
+        onSkip={handleSkipTimer}
+        onComplete={handleCompleteTimer}
+      />
+
+      {/* Bottom Tab Navigation */}
+      <BottomNav
+        activeTab={activeTab}
+        queueCount={queue.length}
+        sessionCount={sessionLog.length}
+        pendingCount={offlineQueue.length}
+        onSelectTab={(tab) => {
+          triggerHaptic(8, settings.hapticsEnabled);
+          setActiveTab(tab);
+        }}
+      />
+
+      {/* Modals / Sheets */}
+      <AddExerciseSheet
+        open={showAddSheet}
+        exercises={exercises}
+        hapticsEnabled={settings.hapticsEnabled}
+        onClose={() => setShowAddSheet(false)}
+        onLogExercise={(payload) => handleLogSet(payload)}
+      />
+
+      <SettingsModal
+        open={showSettings}
+        settings={settings}
+        pendingCount={offlineQueue.length}
+        lastSyncAt={lastSyncAt}
+        onClose={() => setShowSettings(false)}
+        onSave={handleSaveSettings}
+      />
+    </div>
+  );
+}
+
+export default App;
