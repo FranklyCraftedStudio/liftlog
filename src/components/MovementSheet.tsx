@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Dumbbell, Flame, Footprints, Info, Trash2, X } from 'lucide-react';
+import { Check, Dumbbell, Flame, Footprints, Info, RefreshCw, Trash2, X } from 'lucide-react';
 import {
   ACTIVITY_BURN_KINDS,
   ACTIVITY_INTENSITIES,
@@ -14,6 +14,7 @@ import type {
   ActivityIntensity,
 } from '../types';
 import { triggerHaptic } from '../utils/feedback';
+import { isNativeAndroidApp } from '../utils/nativeBridge';
 import { NumberStepper } from './NumberStepper';
 
 interface MovementSheetProps {
@@ -25,6 +26,7 @@ interface MovementSheetProps {
   hapticsEnabled: boolean;
   onClose: () => void;
   onSaveSteps: (steps: number, caloriesBurned: number) => void;
+  onSyncNativeSteps?: () => void;
   onLogActivityBurn: (payload: ActivityBurnPayload) => void;
   onDeleteActivityBurn: (localId: string) => void;
 }
@@ -40,6 +42,7 @@ export const MovementSheet: React.FC<MovementSheetProps> = ({
   hapticsEnabled,
   onClose,
   onSaveSteps,
+  onSyncNativeSteps,
   onLogActivityBurn,
   onDeleteActivityBurn,
 }) => {
@@ -210,11 +213,22 @@ export const MovementSheet: React.FC<MovementSheetProps> = ({
               <div className="flex items-start gap-2 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 text-[11px] leading-relaxed text-zinc-400">
                 <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
                 <span>
-                  Chrome PWAs cannot directly read Android Health Connect in the background. Enter
-                  steps from your Galaxy Watch4 here (or sync automatically via MacroDroid / native
-                  Android APK later).
+                  {isNativeAndroidApp()
+                    ? 'Running as the LiftLog Android app! Tap Sync Phone Steps below to read your S23 Ultra hardware pedometer directly.'
+                    : 'Chrome PWAs cannot read Android step sensors directly. Install the LiftLog Android APK for automatic phone pedometer syncing and Home Screen widgets.'}
                 </span>
               </div>
+
+              {isNativeAndroidApp() && onSyncNativeSteps && (
+                <button
+                  type="button"
+                  onClick={onSyncNativeSteps}
+                  className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 text-xs font-extrabold text-emerald-200 transition active:scale-95"
+                >
+                  <RefreshCw className="h-4 w-4" />
+                  <span>Sync Phone Step Sensor</span>
+                </button>
+              )}
 
               <button
                 type="submit"

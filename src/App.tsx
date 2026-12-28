@@ -48,6 +48,11 @@ import {
   type HeartRateStatus,
 } from './utils/heartRate';
 import {
+  isNativeAndroidApp,
+  readNativePhoneSteps,
+  syncAndroidHomeWidget,
+} from './utils/nativeBridge';
+import {
   loadActivityBurnLog,
   loadCachedExercises,
   loadCachedQueue,
@@ -1043,6 +1048,73 @@ export function App() {
     [settings.hapticsEnabled, showToast]
   );
 
+  // Sync hardware pedometer steps when running inside the Android APK
+  const handleSyncNativeSteps = useCallback(
+    async (announce = true) => {
+      if (!isNativeAndroidApp()) return;
+      const res = await readNativePhoneSteps();
+      if (!res) return;
+      if (res.permissionDenied) {
+        if (announce) {
+          showToast('Allow Physical Activity permission for phone steps', 'warning');
+        }
+        return;
+      }
+      if (res.available && res.steps > 0) {
+        const currentSteps = todayStepsEntry.steps;
+        if (res.steps > currentSteps || announce) {
+          const nextSteps = Math.max(res.steps, currentSteps);
+          const burn = calculateStepCalories(nextSteps, currentWeightLb);
+          handleSaveSteps(nextSteps, burn);
+        }
+      } else if (announce) {
+        showToast('Step sensor active — walk a few steps to update', 'info');
+      }
+    },
+    [currentWeightLb, handleSaveSteps, showToast, todayStepsEntry.steps]
+  );
+
+  // Auto-read hardware steps on launch inside Android APK
+  useEffect(() => {
+    if (isNativeAndroidApp()) {
+      void handleSyncNativeSteps(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Push live daily totals to the Android Home Screen Widget whenever data changes
+  useEffect(() => {
+    if (!isNativeAndroidApp()) return;
+    const todayEntries = nutritionLog.filter((e) => e.payload.date === todayIso);
+    const foodCals = todayEntries.reduce((s, e) => s + e.payload.calories, 0);
+    const foodPro = todayEntries.reduce((s, e) => s + e.payload.protein, 0);
+    const workoutBurn = todayActivities.reduce(
+      (s, a) => (a.payload.countInBudget ? s + a.payload.caloriesBurned : s),
+      0
+    );
+    const totalBurn = todayStepsEntry.caloriesBurned + workoutBurn;
+    const calLeft = settings.calorieTarget + totalBurn - foodCals;
+
+    void syncAndroidHomeWidget({
+      caloriesLeft: calLeft,
+      caloriesGoal: settings.calorieTarget,
+      caloriesFood: foodCals,
+      caloriesBurn: totalBurn,
+      protein: foodPro,
+      proteinGoal: settings.proteinTarget,
+      steps: todayStepsEntry.steps,
+      weight: latestWeight ? latestWeight.weight.toFixed(1) : '—',
+    });
+  }, [
+    nutritionLog,
+    todayIso,
+    todayActivities,
+    todayStepsEntry,
+    settings.calorieTarget,
+    settings.proteinTarget,
+    latestWeight,
+  ]);
+
   const totalPendingCount = offlineQueue.length + offlineNutrition.length;
 
   return (
@@ -1367,6 +1439,7 @@ export function App() {
         hapticsEnabled={settings.hapticsEnabled}
         onClose={() => setShowMovementSheet(false)}
         onSaveSteps={handleSaveSteps}
+        onSyncNativeSteps={() => void handleSyncNativeSteps(true)}
         onLogActivityBurn={handleLogActivityBurn}
         onDeleteActivityBurn={handleDeleteActivityBurn}
       />

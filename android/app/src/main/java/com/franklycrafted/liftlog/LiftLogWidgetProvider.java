@@ -1,0 +1,83 @@
+package com.franklycrafted.liftlog;
+
+import android.app.PendingIntent;
+import android.appwidget.AppWidgetManager;
+import android.appwidget.AppWidgetProvider;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.widget.RemoteViews;
+
+import java.text.NumberFormat;
+import java.util.Locale;
+
+public class LiftLogWidgetProvider extends AppWidgetProvider {
+
+    public static final String WIDGET_PREFS = "liftlog_widget_prefs";
+
+    @Override
+    public void onUpdate(Context context, AppWidgetManager appWidgetManager, int[] appWidgetIds) {
+        for (int appWidgetId : appWidgetIds) {
+            updateSingleWidget(context, appWidgetManager, appWidgetId);
+        }
+    }
+
+    public static void updateAllWidgets(Context context) {
+        AppWidgetManager manager = AppWidgetManager.getInstance(context);
+        ComponentName component = new ComponentName(context, LiftLogWidgetProvider.class);
+        int[] ids = manager.getAppWidgetIds(component);
+        if (ids != null && ids.length > 0) {
+            for (int id : ids) {
+                updateSingleWidget(context, manager, id);
+            }
+        }
+    }
+
+    private static void updateSingleWidget(
+        Context context,
+        AppWidgetManager appWidgetManager,
+        int appWidgetId
+    ) {
+        SharedPreferences prefs = context.getSharedPreferences(WIDGET_PREFS, Context.MODE_PRIVATE);
+        NumberFormat nf = NumberFormat.getIntegerInstance(Locale.US);
+
+        int calLeft = prefs.getInt("caloriesLeft", 2200);
+        int calGoal = prefs.getInt("caloriesGoal", 2200);
+        int calFood = prefs.getInt("caloriesFood", 0);
+        int calBurn = prefs.getInt("caloriesBurn", 0);
+        int protein = prefs.getInt("protein", 0);
+        int proteinGoal = prefs.getInt("proteinGoal", 150);
+        int steps = prefs.getInt("steps", 0);
+        String weight = prefs.getString("weight", "—");
+        String updatedAt = prefs.getString("updatedAt", "Tap to sync");
+
+        RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_liftlog);
+
+        String calHeading = calLeft >= 0 ? nf.format(calLeft) : nf.format(Math.abs(calLeft));
+        String calSubLabel = calLeft >= 0 ? "kcal left" : "kcal over";
+
+        views.setTextViewText(R.id.widget_updated, updatedAt);
+        views.setTextViewText(R.id.widget_cal_value, calHeading);
+        views.setTextViewText(R.id.widget_cal_label, calSubLabel);
+        views.setTextViewText(
+            R.id.widget_cal_breakdown,
+            "Goal " + nf.format(calGoal) + " · Food " + nf.format(calFood) + " · +" + nf.format(calBurn)
+        );
+        views.setTextViewText(R.id.widget_protein_value, protein + "g / " + proteinGoal + "g");
+        views.setTextViewText(R.id.widget_steps_value, nf.format(steps) + " steps");
+        views.setTextViewText(R.id.widget_weight_value, weight + (weight.equals("—") ? "" : " lb"));
+
+        Intent launchIntent = new Intent(context, MainActivity.class);
+        launchIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent pendingIntent = PendingIntent.getActivity(
+            context,
+            0,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+        views.setOnClickPendingIntent(R.id.widget_root, pendingIntent);
+
+        appWidgetManager.updateAppWidget(appWidgetId, views);
+    }
+}

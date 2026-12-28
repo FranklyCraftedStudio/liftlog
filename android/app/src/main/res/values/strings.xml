@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">LiftLog</string>
+    <string name="title_activity_main">LiftLog</string>
+    <string name="package_name">com.franklycrafted.liftlog</string>
+    <string name="custom_url_scheme">com.franklycrafted.liftlog</string>
+    <string name="widget_description">Live calories remaining, protein target, steps, and latest weight.</string>
+</resources>
