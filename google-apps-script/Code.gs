@@ -23,6 +23,7 @@ const QUEUE_SHEET_NAME = 'Active_Queue';
 const LIFT_HISTORY_SHEET_NAME = 'Lift History';
 const DASHBOARD_SHEET_NAME = 'Dashboard & PRs';
 const NUTRITION_SHEET_NAME = 'Nutrition_Log';
+const ACTIVITY_SHEET_NAME = 'Activity_Log';
 const DEFAULT_CALORIE_TARGET = 2200;
 const DEFAULT_PROTEIN_TARGET = 150;
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -53,9 +54,19 @@ function doPost(e) {
     const rawBody = e && e.postData && e.postData.contents ? e.postData.contents : '{}';
     const payload = JSON.parse(rawBody);
 
-    // Route Nutrition / Calorie logs to the Nutrition_Log tab
-    if (String(payload.type || '').toLowerCase() === 'nutrition') {
+    // Route Nutrition, Weight, Steps, and Explicit Workout Burn logs
+    const payloadType = String(payload.type || '').toLowerCase();
+    if (payloadType === 'nutrition') {
       return handleNutritionPost_(payload);
+    }
+    if (payloadType === 'weight') {
+      return handleWeightPost_(payload);
+    }
+    if (payloadType === 'steps') {
+      return handleStepsPost_(payload);
+    }
+    if (payloadType === 'activity') {
+      return handleActivityPost_(payload);
     }
 
     const exercise = String(payload.exercise || '').trim();
@@ -436,6 +447,8 @@ function readWeeklyStats_(ss, tz) {
 
   // Daily Nutrition aggregation (last 21 days) from Nutrition_Log
   const dailyNutrition = readDailyNutrition_(ss, tz, 21);
+  const latestWeight = readLatestWeight_(ss, tz);
+  const activityToday = readTodayActivity_(ss, tz);
 
   return {
     generatedAt: new Date().toISOString(),
@@ -444,6 +457,9 @@ function readWeeklyStats_(ss, tz) {
     weeks: weeks,
     prs: prs,
     dailyNutrition: dailyNutrition,
+    latestWeight: latestWeight,
+    todaySteps: activityToday.todaySteps,
+    todayActivities: activityToday.todayActivities,
   };
 }
 
@@ -701,4 +717,231 @@ function handleNutritionPost_(payload) {
 
   SpreadsheetApp.flush();
   return jsonResponse_({ ok: true, tab: NUTRITION_SHEET_NAME, row: nextRow });
+}
+
+/* ==================== Weight & Activity_Log Handlers ==================== */
+
+function handleWeightPost_(payload) {
+  const weight = Number(payload.weight);
+  if (!weight || weight <= 0) {
+    return jsonResponse_({ ok: false, error: 'Missing valid weight' });
+  }
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const tz = ss.getSpreadsheetTimeZone();
+  const dateStr =
+    String(payload.date || '').trim() || Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+  const dateObj = parseIsoDateLocal_(dateStr);
+  const tabName = getWeeklyTabName_(dateObj);
+  const weekSheet = ss.getSheetByName(tabName);
+
+  if (!weekSheet) {
+    return jsonResponse_({ ok: false, error: 'Weekly tab "' + tabName + '" not found.' });
+  }
+
+  // Locate "Daily Morning Weigh-In" table in Col B (normally rows 59..68)
+  const lastRow = Math.min(weekSheet.getLastRow(), 120);
+  const colB = weekSheet.getRange(1, 2, lastRow, 1).getValues();
+  let startRow = -1;
+  for (let i = 0; i < colB.length; i++) {
+    if (String(colB[i][0] || '').toLowerCase().indexOf('daily morning weigh-in') !== -1) {
+      startRow = i + 3; // Header is +2, Sunday row is +3
+      break;
+    }
+  }
+
+  if (startRow === -1) {
+    return jsonResponse_({ ok: false, error: 'Daily Morning Weigh-In table not found on ' + tabName });
+  }
+
+  let targetRow = -1;
+  const dateCells = weekSheet.getRange(startRow, 2, 7, 1).getValues();
+  for (let r = 0; r < dateCells.length; r++) {
+    const raw = dateCells[r][0];
+    let iso = '';
+    if (raw instanceof Date && !isNaN(raw.getTime())) {
+      iso = Utilities.formatDate(raw, tz, 'yyyy-MM-dd');
+    } else {
+      iso = String(raw || '').trim();
+    }
+    if (iso === dateStr) {
+      targetRow = startRow + r;
+      break;
+    }
+  }
+
+  if (targetRow === -1) {
+    targetRow = startRow + dateObj.getDay();
+  }
+
+  weekSheet.getRange(targetRow, 4).setValue(weight).setNumberFormat('0.0');
+  const notes = String(payload.notes || '').trim();
+  if (notes) {
+    weekSheet.getRange(targetRow, 5).setValue(notes);
+  }
+
+  SpreadsheetApp.flush();
+  return jsonResponse_({ ok: true, tab: tabName, row: targetRow });
+}
+
+function getOrCreateActivitySheet_(ss) {
+  let sheet = ss.getSheetByName(ACTIVITY_SHEET_NAME);
+  if (!sheet) {
+    sheet = ss.insertSheet(ACTIVITY_SHEET_NAME);
+    const headers = [
+      'Date',
+      'Type',
+      'Activity',
+      'Duration (min)',
+      'Steps',
+      'Calories Burned',
+      'CountInBudget',
+      'Source',
+      'Notes',
+    ];
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+    sheet
+      .getRange(1, 1, 1, headers.length)
+      .setFontWeight('bold')
+      .setBackground('#3c5e8f')
+      .setFontColor('#ffffff');
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+function handleStepsPost_(payload) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const tz = ss.getSpreadsheetTimeZone();
+  const sheet = getOrCreateActivitySheet_(ss);
+
+  const dateStr =
+    String(payload.date || '').trim() || Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+  const dateObj = parseIsoDateLocal_(dateStr);
+  const steps = Math.max(0, Math.round(Number(payload.steps) || 0));
+  const burn = Math.max(0, Math.round(Number(payload.caloriesBurned) || 0));
+  const source = String(payload.source || 'manual').trim();
+
+  // Upsert today's steps row so repeated updates don't duplicate
+  let targetRow = -1;
+  if (sheet.getLastRow() >= 2) {
+    const existing = sheet.getRange(2, 1, sheet.getLastRow() - 1, 2).getValues();
+    for (let i = existing.length - 1; i >= 0; i--) {
+      const raw = existing[i][0];
+      const iso =
+        raw instanceof Date && !isNaN(raw.getTime())
+          ? Utilities.formatDate(raw, tz, 'yyyy-MM-dd')
+          : String(raw || '').trim();
+      if (iso === dateStr && String(existing[i][1] || '').toLowerCase() === 'steps') {
+        targetRow = i + 2;
+        break;
+      }
+    }
+  }
+  if (targetRow === -1) {
+    targetRow = Math.max(2, sheet.getLastRow() + 1);
+  }
+
+  sheet
+    .getRange(targetRow, 1, 1, 9)
+    .setValues([[dateObj, 'steps', 'Daily Steps', '', steps, burn, true, source, '']]);
+  sheet.getRange(targetRow, 1).setNumberFormat('yyyy-mm-dd');
+
+  SpreadsheetApp.flush();
+  return jsonResponse_({ ok: true, tab: ACTIVITY_SHEET_NAME, row: targetRow });
+}
+
+function handleActivityPost_(payload) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const tz = ss.getSpreadsheetTimeZone();
+  const sheet = getOrCreateActivitySheet_(ss);
+
+  const dateStr =
+    String(payload.date || '').trim() || Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+  const dateObj = parseIsoDateLocal_(dateStr);
+  const activity = String(payload.activity || 'Weightlifting').trim();
+  const duration = Math.max(1, Math.round(Number(payload.durationMinutes) || 30));
+  const burn = Math.max(0, Math.round(Number(payload.caloriesBurned) || 0));
+  const countInBudget = payload.countInBudget !== false;
+  const source = String(payload.source || 'manual').trim();
+  const notes = String(payload.notes || '').trim();
+
+  const nextRow = Math.max(2, sheet.getLastRow() + 1);
+  sheet
+    .getRange(nextRow, 1, 1, 9)
+    .setValues([[dateObj, 'workout', activity, duration, '', burn, countInBudget, source, notes]]);
+  sheet.getRange(nextRow, 1).setNumberFormat('yyyy-mm-dd');
+
+  SpreadsheetApp.flush();
+  return jsonResponse_({ ok: true, tab: ACTIVITY_SHEET_NAME, row: nextRow });
+}
+
+function readLatestWeight_(ss, tz) {
+  const sheets = ss.getSheets();
+  let latest = null;
+  for (let s = 0; s < sheets.length; s++) {
+    const sh = sheets[s];
+    if (sh.getName().indexOf('Wk of ') !== 0) continue;
+    const maxR = Math.min(sh.getLastRow(), 100);
+    if (maxR < 61) continue;
+    const vals = sh.getRange(55, 2, maxR - 54, 3).getValues();
+    for (let i = 0; i < vals.length; i++) {
+      const rawDate = vals[i][0];
+      const wt = Number(vals[i][2]);
+      if (!wt || wt < 60 || wt > 500) continue;
+      const iso =
+        rawDate instanceof Date && !isNaN(rawDate.getTime())
+          ? Utilities.formatDate(rawDate, tz, 'yyyy-MM-dd')
+          : String(rawDate || '').trim();
+      if (!iso || iso.indexOf('20') !== 0) continue;
+      if (!latest || iso > latest.date) {
+        latest = { date: iso, weight: Math.round(wt * 10) / 10 };
+      }
+    }
+  }
+  return latest;
+}
+
+function readTodayActivity_(ss, tz) {
+  const sheet = ss.getSheetByName(ACTIVITY_SHEET_NAME);
+  if (!sheet || sheet.getLastRow() < 2) {
+    return { todaySteps: null, todayActivities: [] };
+  }
+
+  const todayIso = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+  const rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, 8).getValues();
+  let todaySteps = null;
+  const todayActivities = [];
+
+  for (let i = 0; i < rows.length; i++) {
+    const raw = rows[i][0];
+    const iso =
+      raw instanceof Date && !isNaN(raw.getTime())
+        ? Utilities.formatDate(raw, tz, 'yyyy-MM-dd')
+        : String(raw || '').trim();
+    if (iso !== todayIso) continue;
+
+    const kind = String(rows[i][1] || '').toLowerCase();
+    if (kind === 'steps') {
+      todaySteps = {
+        date: iso,
+        steps: Math.round(Number(rows[i][4]) || 0),
+        caloriesBurned: Math.round(Number(rows[i][5]) || 0),
+      };
+    } else if (kind === 'workout') {
+      const countVal = rows[i][6];
+      const countInBudget =
+        countVal === true || String(countVal || '').toLowerCase() === 'true';
+      todayActivities.push({
+        date: iso,
+        activity: String(rows[i][2] || 'Workout').trim(),
+        durationMinutes: Math.round(Number(rows[i][3]) || 0),
+        caloriesBurned: Math.round(Number(rows[i][5]) || 0),
+        countInBudget: countInBudget,
+        source: String(rows[i][7] || 'manual').trim(),
+      });
+    }
+  }
+
+  return { todaySteps: todaySteps, todayActivities: todayActivities };
 }

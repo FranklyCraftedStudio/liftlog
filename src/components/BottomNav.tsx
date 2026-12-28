@@ -1,5 +1,5 @@
 import React from 'react';
-import { BarChart3, ClipboardCheck, ListChecks, Utensils } from 'lucide-react';
+import { BarChart3, ClipboardCheck, Dumbbell, Utensils } from 'lucide-react';
 import type { ActiveTab } from '../types';
 
 interface BottomNavProps {
@@ -31,26 +31,6 @@ export const BottomNav: React.FC<BottomNavProps> = ({
       <div className="mx-auto grid max-w-lg grid-cols-4 px-1.5 py-1.5">
         <button
           type="button"
-          onClick={() => onSelectTab('queue')}
-          className={`flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-xl transition active:scale-95 ${
-            activeTab === 'queue'
-              ? 'text-emerald-400'
-              : 'text-zinc-400 hover:text-zinc-200'
-          }`}
-        >
-          <div className="relative">
-            <ListChecks className="h-5 w-5" strokeWidth={activeTab === 'queue' ? 2.4 : 2} />
-            {queueCount > 0 && (
-              <span className="absolute -right-3.5 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-emerald-500 px-1 text-[10px] font-extrabold text-zinc-950">
-                {queueCount}
-              </span>
-            )}
-          </div>
-          <span className="text-[11px] font-bold tracking-wide">Queue</span>
-        </button>
-
-        <button
-          type="button"
           onClick={() => onSelectTab('nutrition')}
           className={`flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-xl transition active:scale-95 ${
             activeTab === 'nutrition'
@@ -70,7 +50,27 @@ export const BottomNav: React.FC<BottomNavProps> = ({
               </span>
             ) : null}
           </div>
-          <span className="text-[11px] font-bold tracking-wide">Nutrition</span>
+          <span className="text-[11px] font-bold tracking-wide">Home</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onSelectTab('queue')}
+          className={`flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-xl transition active:scale-95 ${
+            activeTab === 'queue'
+              ? 'text-emerald-400'
+              : 'text-zinc-400 hover:text-zinc-200'
+          }`}
+        >
+          <div className="relative">
+            <Dumbbell className="h-5 w-5" strokeWidth={activeTab === 'queue' ? 2.4 : 2} />
+            {queueCount > 0 && (
+              <span className="absolute -right-3.5 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-emerald-500 px-1 text-[10px] font-extrabold text-zinc-950">
+                {queueCount}
+              </span>
+            )}
+          </div>
+          <span className="text-[11px] font-bold tracking-wide">Workouts</span>
         </button>
 
         <button

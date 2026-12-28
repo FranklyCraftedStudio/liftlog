@@ -1,10 +1,13 @@
 import { createMockQueue, createMockStats, getTodayISO, MOCK_EXERCISES } from '../config';
 import type {
+  ActivityBurnPayload,
   LogSetPayload,
   LogSetResponse,
   NutritionLogPayload,
   QueueApiResponse,
   QueueItem,
+  StepsLogPayload,
+  WeightLogPayload,
 } from '../types';
 
 function normalizeQueueItem(raw: Partial<QueueItem>, index: number): QueueItem {
@@ -66,7 +69,6 @@ export async function fetchQueueAndExercises(apiUrl: string): Promise<QueueApiRe
       ? data.exercises.filter((e): e is string => typeof e === 'string' && e.trim().length > 0)
       : [];
 
-    // Include any queued exercise names in suggestions as well
     const mergedSet = new Set<string>(rawExercises.map((e) => e.trim()));
     for (const q of queue) {
       mergedSet.add(q.exercise);
@@ -82,13 +84,14 @@ export async function fetchQueueAndExercises(apiUrl: string): Promise<QueueApiRe
   }
 }
 
-export async function postLoggedSet(
+async function postAppsScriptJson(
   apiUrl: string,
-  payload: LogSetPayload
+  bodyObj: object,
+  actionLabel: string
 ): Promise<LogSetResponse> {
   const trimmed = apiUrl.trim();
   if (!trimmed) {
-    await new Promise((r) => setTimeout(r, 140));
+    await new Promise((r) => setTimeout(r, 120));
     return { ok: true, tab: 'Mock Mode', row: 0 };
   }
 
@@ -102,13 +105,13 @@ export async function postLoggedSet(
       headers: {
         'Content-Type': 'text/plain;charset=utf-8',
       },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(bodyObj),
       redirect: 'follow',
       signal: controller.signal,
     });
 
     if (!res.ok) {
-      throw new Error(`HTTP ${res.status} while logging set`);
+      throw new Error(`HTTP ${res.status} while ${actionLabel}`);
     }
 
     const data = (await res.json()) as LogSetResponse;
@@ -121,40 +124,37 @@ export async function postLoggedSet(
   }
 }
 
-export async function postNutritionLog(
+export function postLoggedSet(
+  apiUrl: string,
+  payload: LogSetPayload
+): Promise<LogSetResponse> {
+  return postAppsScriptJson(apiUrl, payload, 'logging set');
+}
+
+export function postNutritionLog(
   apiUrl: string,
   payload: NutritionLogPayload
 ): Promise<LogSetResponse> {
-  const trimmed = apiUrl.trim();
-  if (!trimmed) {
-    await new Promise((r) => setTimeout(r, 140));
-    return { ok: true, tab: 'Mock Mode', row: 0 };
-  }
+  return postAppsScriptJson(apiUrl, payload, 'logging meal');
+}
 
-  const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 15000);
+export function postWeightLog(
+  apiUrl: string,
+  payload: WeightLogPayload
+): Promise<LogSetResponse> {
+  return postAppsScriptJson(apiUrl, payload, 'logging weight');
+}
 
-  try {
-    const res = await fetch(trimmed, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'text/plain;charset=utf-8',
-      },
-      body: JSON.stringify(payload),
-      redirect: 'follow',
-      signal: controller.signal,
-    });
+export function postStepsLog(
+  apiUrl: string,
+  payload: StepsLogPayload
+): Promise<LogSetResponse> {
+  return postAppsScriptJson(apiUrl, payload, 'logging steps');
+}
 
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status} while logging meal`);
-    }
-
-    const data = (await res.json()) as LogSetResponse;
-    if (!data || data.ok !== true) {
-      throw new Error(data?.error || 'Apps Script returned an unsuccessful response');
-    }
-    return data;
-  } finally {
-    window.clearTimeout(timeout);
-  }
+export function postActivityBurn(
+  apiUrl: string,
+  payload: ActivityBurnPayload
+): Promise<LogSetResponse> {
+  return postAppsScriptJson(apiUrl, payload, 'logging workout burn');
 }

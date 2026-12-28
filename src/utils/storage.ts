@@ -1,12 +1,15 @@
 import { DEFAULT_SETTINGS, MOCK_EXERCISES, STORAGE_KEYS } from '../config';
 import type {
+  ActivityBurnEntry,
   AppSettings,
   NutritionLogEntry,
   OfflineNutritionEntry,
   OfflineQueueEntry,
   QueueItem,
   SessionLogEntry,
+  StepsLogEntry,
   WeeklyStatsData,
+  WeightLogEntry,
 } from '../types';
 
 function readJSON<T>(key: string, fallback: T): T {
@@ -117,6 +120,30 @@ export function loadCachedStats(): WeeklyStatsData | null {
 
 export function saveCachedStats(stats: WeeklyStatsData): void {
   writeJSON(STORAGE_KEYS.statsCache, stats);
+}
+
+export function loadWeightLog(): WeightLogEntry[] {
+  return readJSON<WeightLogEntry[]>(STORAGE_KEYS.weightLog, []);
+}
+
+export function saveWeightLog(entries: WeightLogEntry[]): void {
+  writeJSON(STORAGE_KEYS.weightLog, entries);
+}
+
+export function loadStepsLog(): Record<string, StepsLogEntry> {
+  return readJSON<Record<string, StepsLogEntry>>(STORAGE_KEYS.stepsLog, {});
+}
+
+export function saveStepsLog(entries: Record<string, StepsLogEntry>): void {
+  writeJSON(STORAGE_KEYS.stepsLog, entries);
+}
+
+export function loadActivityBurnLog(): ActivityBurnEntry[] {
+  return readJSON<ActivityBurnEntry[]>(STORAGE_KEYS.activityBurnLog, []);
+}
+
+export function saveActivityBurnLog(entries: ActivityBurnEntry[]): void {
+  writeJSON(STORAGE_KEYS.activityBurnLog, entries);
 }
 
 export function loadLastSyncAt(): string | null {

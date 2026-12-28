@@ -5,6 +5,7 @@ import { AddMealSheet, type AddMealInitialMode } from './components/AddMealSheet
 import { BottomNav } from './components/BottomNav';
 import { HeaderBar } from './components/HeaderBar';
 import { HeartRateModal } from './components/HeartRateModal';
+import { MovementSheet } from './components/MovementSheet';
 import { NutritionView } from './components/NutritionView';
 import { QueueCard } from './components/QueueCard';
 import { RestTimerBanner, type RestTimerState } from './components/RestTimerBanner';
@@ -12,10 +13,19 @@ import { SessionLogView } from './components/SessionLogView';
 import { SettingsModal } from './components/SettingsModal';
 import { StatsView } from './components/StatsView';
 import { Toast } from './components/Toast';
-import { getTodayISO } from './config';
-import { fetchQueueAndExercises, postLoggedSet, postNutritionLog } from './services/api';
+import { calculateStepCalories, getTodayISO } from './config';
+import {
+  fetchQueueAndExercises,
+  postActivityBurn,
+  postLoggedSet,
+  postNutritionLog,
+  postStepsLog,
+  postWeightLog,
+} from './services/api';
 import type {
   ActiveTab,
+  ActivityBurnEntry,
+  ActivityBurnPayload,
   AppSettings,
   LogSetPayload,
   NutritionLogEntry,
@@ -24,8 +34,10 @@ import type {
   OfflineQueueEntry,
   QueueItem,
   SessionLogEntry,
+  StepsLogEntry,
   ToastMessage,
   WeeklyStatsData,
+  WeightLogEntry,
 } from './types';
 import { playLogConfirmCue, triggerHaptic, unlockAudio } from './utils/feedback';
 import {
@@ -36,6 +48,7 @@ import {
   type HeartRateStatus,
 } from './utils/heartRate';
 import {
+  loadActivityBurnLog,
   loadCachedExercises,
   loadCachedQueue,
   loadCachedStats,
@@ -45,6 +58,9 @@ import {
   loadOfflineQueue,
   loadSessionLog,
   loadSettings,
+  loadStepsLog,
+  loadWeightLog,
+  saveActivityBurnLog,
   saveCachedExercises,
   saveCachedQueue,
   saveCachedStats,
@@ -54,6 +70,8 @@ import {
   saveOfflineQueue,
   saveSessionLog,
   saveSettings,
+  saveStepsLog,
+  saveWeightLog,
 } from './utils/storage';
 
 function makeLocalId(): string {
@@ -86,10 +104,18 @@ export function App() {
   const [weeklyStats, setWeeklyStats] = useState<WeeklyStatsData | null>(() =>
     loadCachedStats()
   );
+  const [weightLog, setWeightLog] = useState<WeightLogEntry[]>(() => loadWeightLog());
+  const [stepsByDate, setStepsByDate] = useState<Record<string, StepsLogEntry>>(() =>
+    loadStepsLog()
+  );
+  const [activityBurnLog, setActivityBurnLog] = useState<ActivityBurnEntry[]>(() =>
+    loadActivityBurnLog()
+  );
   const [dismissedSundayBanner, setDismissedSundayBanner] = useState<boolean>(false);
   const [lastSyncAt, setLastSyncAt] = useState<string | null>(() => loadLastSyncAt());
 
-  const [activeTab, setActiveTab] = useState<ActiveTab>('queue');
+  // Main screen defaults to Nutrition (Home)
+  const [activeTab, setActiveTab] = useState<ActiveTab>('nutrition');
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -100,6 +126,8 @@ export function App() {
   const [showAddSheet, setShowAddSheet] = useState<boolean>(false);
   const [showAddMeal, setShowAddMeal] = useState<boolean>(false);
   const [addMealMode, setAddMealMode] = useState<AddMealInitialMode>('photo');
+  const [showMovementSheet, setShowMovementSheet] = useState<boolean>(false);
+  const [movementSection, setMovementSection] = useState<'steps' | 'workout'>('steps');
   const [showSettings, setShowSettings] = useState<boolean>(false);
   const [showHeartRate, setShowHeartRate] = useState<boolean>(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -182,6 +210,18 @@ export function App() {
       saveCachedStats(weeklyStats);
     }
   }, [weeklyStats]);
+
+  useEffect(() => {
+    saveWeightLog(weightLog);
+  }, [weightLog]);
+
+  useEffect(() => {
+    saveStepsLog(stepsByDate);
+  }, [stepsByDate]);
+
+  useEffect(() => {
+    saveActivityBurnLog(activityBurnLog);
+  }, [activityBurnLog]);
 
   // Start or reset rest timer
   const startRestTimer = useCallback((seconds: number) => {
@@ -784,6 +824,225 @@ export function App() {
     return nutritionLog.filter((e) => e.payload.date === today).length;
   }, [nutritionLog]);
 
+  const todayIso = getTodayISO();
+
+  const latestWeight = useMemo<WeightLogEntry | null>(() => {
+    const localLatest = weightLog[0] ?? null;
+    const sheetLatest = weeklyStats?.latestWeight ?? null;
+    if (localLatest && sheetLatest) {
+      return localLatest.date >= sheetLatest.date
+        ? localLatest
+        : {
+            date: sheetLatest.date,
+            weight: sheetLatest.weight,
+            loggedAt: sheetLatest.date,
+            status: 'synced',
+          };
+    }
+    if (localLatest) return localLatest;
+    if (sheetLatest) {
+      return {
+        date: sheetLatest.date,
+        weight: sheetLatest.weight,
+        loggedAt: sheetLatest.date,
+        status: 'synced',
+      };
+    }
+    return null;
+  }, [weightLog, weeklyStats?.latestWeight]);
+
+  const currentWeightLb = latestWeight?.weight ?? 202.5;
+  const todayWeightLogged = latestWeight?.date === todayIso;
+
+  const todayStepsEntry = useMemo(() => {
+    const local = stepsByDate[todayIso];
+    const sheet = weeklyStats?.todaySteps?.date === todayIso ? weeklyStats.todaySteps : null;
+    if (local && sheet) {
+      return local.steps >= sheet.steps
+        ? { steps: local.steps, caloriesBurned: local.caloriesBurned }
+        : { steps: sheet.steps, caloriesBurned: sheet.caloriesBurned };
+    }
+    if (local) return { steps: local.steps, caloriesBurned: local.caloriesBurned };
+    if (sheet) return { steps: sheet.steps, caloriesBurned: sheet.caloriesBurned };
+    return { steps: 0, caloriesBurned: 0 };
+  }, [stepsByDate, todayIso, weeklyStats?.todaySteps]);
+
+  const todayActivities = useMemo<ActivityBurnEntry[]>(() => {
+    const localToday = activityBurnLog.filter((a) => a.payload.date === todayIso);
+    const sheetActivities = weeklyStats?.todayActivities ?? [];
+    if (sheetActivities.length === 0) return localToday;
+
+    // Include any AI-pushed activities from Google Sheets that aren't already in local log
+    const merged = [...localToday];
+    for (let i = 0; i < sheetActivities.length; i++) {
+      const sa = sheetActivities[i];
+      if (sa.date !== todayIso) continue;
+      const alreadyPresent = localToday.some(
+        (l) =>
+          l.payload.activity === sa.activity &&
+          l.payload.durationMinutes === sa.durationMinutes &&
+          l.payload.caloriesBurned === sa.caloriesBurned
+      );
+      if (!alreadyPresent) {
+        merged.push({
+          localId: `sheet-act-${i}-${sa.activity}`,
+          loggedAt: new Date().toISOString(),
+          status: 'synced',
+          payload: {
+            type: 'activity',
+            date: sa.date,
+            activity: (sa.activity as ActivityBurnPayload['activity']) || 'Custom',
+            durationMinutes: sa.durationMinutes,
+            intensity: 'Moderate',
+            caloriesBurned: sa.caloriesBurned,
+            weightUsed: currentWeightLb,
+            countInBudget: sa.countInBudget,
+            source: sa.source === 'ai' ? 'ai' : 'manual',
+            notes: '',
+          },
+        });
+      }
+    }
+    return merged;
+  }, [activityBurnLog, todayIso, weeklyStats?.todayActivities, currentWeightLb]);
+
+  const handleLogWeight = useCallback(
+    (weight: number, notes: string) => {
+      unlockAudio();
+      playLogConfirmCue(settings.soundEnabled, settings.hapticsEnabled);
+      const date = getTodayISO();
+      const mock = settings.apiUrl.trim() === '';
+
+      const newEntry: WeightLogEntry = {
+        date,
+        weight,
+        notes,
+        loggedAt: new Date().toISOString(),
+        status: mock ? 'mock' : 'pending',
+      };
+
+      setWeightLog((prev) => [newEntry, ...prev.filter((w) => w.date !== date)]);
+
+      if (mock) {
+        showToast(`Logged ${weight.toFixed(1)} lb (Mock Mode)`, 'success');
+        return;
+      }
+
+      showToast(`Logging ${weight.toFixed(1)} lb...`, 'info');
+      void postWeightLog(settings.apiUrl, { type: 'weight', date, weight, notes })
+        .then((res) => {
+          setWeightLog((prev) =>
+            prev.map((w) =>
+              w.date === date ? { ...w, status: 'synced', tab: res.tab } : w
+            )
+          );
+          showToast(
+            res.tab ? `Weight logged to ${res.tab}` : `Logged ${weight.toFixed(1)} lb`,
+            'success'
+          );
+        })
+        .catch(() => {
+          showToast('Saved weight locally — update Apps Script to sync', 'warning');
+        });
+    },
+    [settings.apiUrl, settings.hapticsEnabled, settings.soundEnabled, showToast]
+  );
+
+  const handleSaveSteps = useCallback(
+    (steps: number, caloriesBurned: number) => {
+      triggerHaptic(15, settings.hapticsEnabled);
+      const date = getTodayISO();
+      const mock = settings.apiUrl.trim() === '';
+      const computedBurn =
+        caloriesBurned > 0 ? caloriesBurned : calculateStepCalories(steps, currentWeightLb);
+
+      setStepsByDate((prev) => ({
+        ...prev,
+        [date]: {
+          date,
+          steps,
+          caloriesBurned: computedBurn,
+          updatedAt: new Date().toISOString(),
+          status: mock ? 'mock' : 'pending',
+        },
+      }));
+
+      if (mock) {
+        showToast(`${steps.toLocaleString()} steps (+${computedBurn} kcal)`, 'success');
+        return;
+      }
+
+      void postStepsLog(settings.apiUrl, {
+        type: 'steps',
+        date,
+        steps,
+        caloriesBurned: computedBurn,
+        weightUsed: currentWeightLb,
+        source: 'manual',
+      })
+        .then(() => {
+          setStepsByDate((prev) =>
+            prev[date] ? { ...prev, [date]: { ...prev[date], status: 'synced' } } : prev
+          );
+          showToast(`Synced ${steps.toLocaleString()} steps (+${computedBurn} kcal)`, 'success');
+        })
+        .catch(() => {
+          showToast(`Saved ${steps.toLocaleString()} steps locally`, 'info');
+        });
+    },
+    [currentWeightLb, settings.apiUrl, settings.hapticsEnabled, showToast]
+  );
+
+  const handleLogActivityBurn = useCallback(
+    (payload: ActivityBurnPayload) => {
+      unlockAudio();
+      playLogConfirmCue(settings.soundEnabled, settings.hapticsEnabled);
+      const localId = makeLocalId();
+      const mock = settings.apiUrl.trim() === '';
+
+      setActivityBurnLog((prev) => [
+        {
+          localId,
+          loggedAt: new Date().toISOString(),
+          payload,
+          status: mock ? 'mock' : 'pending',
+        },
+        ...prev,
+      ]);
+
+      if (mock) {
+        showToast(
+          payload.countInBudget
+            ? `Added +${payload.caloriesBurned} kcal burn (Mock Mode)`
+            : `Logged ${payload.activity} burn (Mock Mode)`,
+          'success'
+        );
+        return;
+      }
+
+      void postActivityBurn(settings.apiUrl, payload)
+        .then(() => {
+          setActivityBurnLog((prev) =>
+            prev.map((a) => (a.localId === localId ? { ...a, status: 'synced' } : a))
+          );
+          showToast(`Synced +${payload.caloriesBurned} kcal workout burn`, 'success');
+        })
+        .catch(() => {
+          showToast('Saved workout burn locally — update Apps Script to sync', 'warning');
+        });
+    },
+    [settings.apiUrl, settings.hapticsEnabled, settings.soundEnabled, showToast]
+  );
+
+  const handleDeleteActivityBurn = useCallback(
+    (localId: string) => {
+      triggerHaptic(10, settings.hapticsEnabled);
+      setActivityBurnLog((prev) => prev.filter((a) => a.localId !== localId));
+      showToast('Removed workout burn', 'info');
+    },
+    [settings.hapticsEnabled, showToast]
+  );
+
   const totalPendingCount = offlineQueue.length + offlineNutrition.length;
 
   return (
@@ -952,20 +1211,65 @@ export function App() {
               )}
             </div>
           ) : activeTab === 'nutrition' ? (
-            <NutritionView
-              entries={nutritionLog}
-              calorieTarget={settings.calorieTarget}
-              proteinTarget={settings.proteinTarget}
-              pendingCount={offlineNutrition.length}
-              isRetrying={isRetryingOffline}
-              onOpenAddMeal={(m) => {
-                triggerHaptic(10, settings.hapticsEnabled);
-                setAddMealMode(m);
-                setShowAddMeal(true);
-              }}
-              onRetryOffline={() => void retryOfflineQueue(false)}
-              onDeleteEntry={handleDeleteNutritionEntry}
-            />
+            <div className="space-y-3.5">
+              {/* Sunday Morning Nutrition Recap Prompt on Home */}
+              {isSundayMorning && !dismissedSundayBanner && (
+                <div className="flex items-center justify-between gap-2 rounded-2xl border border-amber-400/35 bg-gradient-to-r from-amber-500/15 to-emerald-500/10 px-3.5 py-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDismissedSundayBanner(true);
+                      setActiveTab('stats');
+                    }}
+                    className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                  >
+                    <Sun className="h-5 w-5 shrink-0 text-amber-300" />
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-extrabold text-white">
+                        Sunday Nutrition Recap Ready
+                      </p>
+                      <p className="truncate text-xs text-amber-200/85">
+                        Tap to view your weekly calories, protein &amp; lifting stats
+                      </p>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDismissedSundayBanner(true)}
+                    className="shrink-0 rounded-lg px-2 py-1 text-xs font-bold text-zinc-400 hover:text-white"
+                  >
+                    Hide
+                  </button>
+                </div>
+              )}
+
+              <NutritionView
+                entries={nutritionLog}
+                calorieTarget={settings.calorieTarget}
+                proteinTarget={settings.proteinTarget}
+                pendingCount={offlineNutrition.length}
+                isRetrying={isRetryingOffline}
+                latestWeight={latestWeight}
+                todayWeightLogged={todayWeightLogged}
+                todaySteps={todayStepsEntry.steps}
+                stepCaloriesBurned={todayStepsEntry.caloriesBurned}
+                todayActivities={todayActivities}
+                hapticsEnabled={settings.hapticsEnabled}
+                onOpenAddMeal={(m) => {
+                  triggerHaptic(10, settings.hapticsEnabled);
+                  setAddMealMode(m);
+                  setShowAddMeal(true);
+                }}
+                onOpenMovement={(sec) => {
+                  triggerHaptic(10, settings.hapticsEnabled);
+                  setMovementSection(sec);
+                  setShowMovementSheet(true);
+                }}
+                onLogWeight={handleLogWeight}
+                onRetryOffline={() => void retryOfflineQueue(false)}
+                onDeleteEntry={handleDeleteNutritionEntry}
+              />
+            </div>
           ) : activeTab === 'stats' ? (
             <StatsView
               stats={weeklyStats}
@@ -1052,6 +1356,19 @@ export function App() {
         onClose={() => setShowAddMeal(false)}
         onOpenSettings={() => setShowSettings(true)}
         onLogMeal={handleLogMeal}
+      />
+
+      <MovementSheet
+        open={showMovementSheet}
+        initialSection={movementSection}
+        currentWeightLb={currentWeightLb}
+        todaySteps={todayStepsEntry.steps}
+        todayActivities={todayActivities}
+        hapticsEnabled={settings.hapticsEnabled}
+        onClose={() => setShowMovementSheet(false)}
+        onSaveSteps={handleSaveSteps}
+        onLogActivityBurn={handleLogActivityBurn}
+        onDeleteActivityBurn={handleDeleteActivityBurn}
       />
 
       <SettingsModal

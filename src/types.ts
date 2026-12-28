@@ -58,6 +58,16 @@ export interface WeeklyStatsData {
   weeks: WeeklySummaryRow[];
   prs: PersonalRecordRow[];
   dailyNutrition: DailyNutritionStat[];
+  latestWeight?: { date: string; weight: number } | null;
+  todaySteps?: { date: string; steps: number; caloriesBurned: number } | null;
+  todayActivities?: Array<{
+    date: string;
+    activity: string;
+    durationMinutes: number;
+    caloriesBurned: number;
+    countInBudget: boolean;
+    source: string;
+  }>;
 }
 
 export interface LogSetPayload {
@@ -135,6 +145,71 @@ export interface OfflineNutritionEntry {
   localId: string;
   queuedAt: string;
   payload: NutritionLogPayload;
+}
+
+/* ==================== Weight & Steps Types ==================== */
+
+export interface WeightLogPayload {
+  type: 'weight';
+  date: string;
+  weight: number;
+  notes: string;
+}
+
+export interface WeightLogEntry {
+  date: string;
+  weight: number;
+  notes?: string;
+  loggedAt: string;
+  status: SyncStatus;
+  tab?: string;
+}
+
+export interface StepsLogPayload {
+  type: 'steps';
+  date: string;
+  steps: number;
+  caloriesBurned: number;
+  weightUsed: number;
+  source: 'manual' | 'health_sync';
+}
+
+export interface StepsLogEntry {
+  date: string;
+  steps: number;
+  caloriesBurned: number;
+  updatedAt: string;
+  status: SyncStatus;
+}
+
+export type ActivityBurnKind =
+  | 'Weightlifting'
+  | 'Running'
+  | 'Incline Walk'
+  | 'Cycling'
+  | 'HIIT'
+  | 'Custom';
+
+export type ActivityIntensity = 'Light' | 'Moderate' | 'Vigorous';
+
+export interface ActivityBurnPayload {
+  type: 'activity';
+  date: string;
+  activity: ActivityBurnKind;
+  durationMinutes: number;
+  intensity: ActivityIntensity;
+  caloriesBurned: number;
+  weightUsed: number;
+  countInBudget: boolean;
+  source: 'manual' | 'ai';
+  notes: string;
+}
+
+export interface ActivityBurnEntry {
+  localId: string;
+  loggedAt: string;
+  payload: ActivityBurnPayload;
+  status: SyncStatus;
 }
 
 export interface BarcodeProduct {

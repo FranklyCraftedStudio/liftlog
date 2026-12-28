@@ -52,9 +52,52 @@ export const STORAGE_KEYS = {
   offlineQueue: 'liftlog_offline_queue_v1',
   nutritionLog: 'liftlog_nutrition_log_v1',
   offlineNutrition: 'liftlog_offline_nutrition_v1',
+  weightLog: 'liftlog_weight_log_v1',
+  stepsLog: 'liftlog_steps_log_v1',
+  activityBurnLog: 'liftlog_activity_burn_v1',
   statsCache: 'liftlog_stats_cache_v1',
   lastSyncAt: 'liftlog_last_sync_v1',
 } as const;
+
+export const ACTIVITY_BURN_KINDS = [
+  'Weightlifting',
+  'Running',
+  'Incline Walk',
+  'Cycling',
+  'HIIT',
+  'Custom',
+] as const;
+
+export const ACTIVITY_INTENSITIES = ['Light', 'Moderate', 'Vigorous'] as const;
+
+export function calculateStepCalories(steps: number, weightLb: number): number {
+  const safeSteps = Math.max(0, Math.round(steps));
+  const safeWeight = weightLb > 60 && weightLb < 500 ? weightLb : 200;
+  // Standard walking energy expenditure (~0.044 kcal/step at 200 lb)
+  return Math.round(safeSteps * safeWeight * 0.00022);
+}
+
+export function estimateActivityCalories(
+  activity: string,
+  durationMinutes: number,
+  intensity: 'Light' | 'Moderate' | 'Vigorous',
+  weightLb: number
+): number {
+  const mins = Math.max(0, durationMinutes);
+  const weightKg = (weightLb > 60 && weightLb < 500 ? weightLb : 200) * 0.453592;
+
+  const baseMetByKind: Record<string, Record<'Light' | 'Moderate' | 'Vigorous', number>> = {
+    Weightlifting: { Light: 3.5, Moderate: 4.5, Vigorous: 6.0 },
+    Running: { Light: 7.5, Moderate: 9.5, Vigorous: 11.5 },
+    'Incline Walk': { Light: 3.5, Moderate: 4.8, Vigorous: 6.2 },
+    Cycling: { Light: 5.0, Moderate: 7.0, Vigorous: 9.5 },
+    HIIT: { Light: 6.0, Moderate: 8.0, Vigorous: 10.0 },
+    Custom: { Light: 3.5, Moderate: 5.0, Vigorous: 7.0 },
+  };
+
+  const met = baseMetByKind[activity]?.[intensity] ?? 5.0;
+  return Math.round(met * weightKg * (mins / 60));
+}
 
 export const MOCK_EXERCISES: string[] = [
   'Leg Press (Work Gym)',
@@ -222,6 +265,8 @@ export function createMockStats(): WeeklyStatsData {
       },
     ],
     dailyNutrition: days,
+    latestWeight: { date: getTodayISO(), weight: 202.9 },
+    todaySteps: { date: getTodayISO(), steps: 6420, caloriesBurned: 287 },
   };
 }
 
