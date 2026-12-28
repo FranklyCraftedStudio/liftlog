@@ -176,7 +176,7 @@ export const QueueCard: React.FC<QueueCardProps> = ({
         className="mt-4 flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-base font-extrabold tracking-tight text-zinc-950 shadow-md shadow-emerald-500/20 transition hover:bg-emerald-400 active:scale-[0.98]"
       >
         <Check className="h-5 w-5" strokeWidth={3} />
-        <span>Log Set</span>
+        <span>Complete Set</span>
       </button>
     </article>
   );
