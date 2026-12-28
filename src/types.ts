@@ -113,7 +113,22 @@ export interface OfflineQueueEntry {
 
 export type MealCategory = 'Breakfast' | 'Lunch' | 'Dinner' | 'Snack';
 
-export type NutritionSource = 'photo' | 'text' | 'barcode' | 'manual';
+export type NutritionSource = 'photo' | 'text' | 'barcode' | 'manual' | 'saved';
+
+export interface SavedMeal {
+  id: string;
+  name: string;
+  meal: MealCategory;
+  calories: number;
+  protein: number;
+  carbs: number;
+  fat: number;
+  servingLabel: string;
+  notes: string;
+  createdAt: string;
+  lastUsedAt?: string;
+  useCount: number;
+}
 
 export interface NutritionLogPayload {
   type: 'nutrition';

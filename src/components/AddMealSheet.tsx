@@ -1,13 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Barcode,
+  Bookmark,
   Camera,
   Check,
   ImagePlus,
   KeyRound,
   Loader2,
   PenLine,
+  Plus,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
 import { getTodayISO, MEAL_CATEGORIES } from '../config';
@@ -22,21 +25,26 @@ import type {
   MealCategory,
   NutritionLogPayload,
   NutritionSource,
+  SavedMeal,
 } from '../types';
 import { triggerHaptic } from '../utils/feedback';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { NumberStepper } from './NumberStepper';
 
-export type AddMealInitialMode = 'photo' | 'text' | 'barcode' | 'manual';
+export type AddMealInitialMode = 'photo' | 'text' | 'barcode' | 'manual' | 'saved';
 
 interface AddMealSheetProps {
   open: boolean;
   initialMode: AddMealInitialMode;
+  savedMeals: SavedMeal[];
   geminiApiKey: string;
   hapticsEnabled: boolean;
   onClose: () => void;
   onOpenSettings: () => void;
   onLogMeal: (payload: NutritionLogPayload) => void;
+  onSaveMeal: (mealData: Omit<SavedMeal, 'id' | 'createdAt' | 'useCount'>) => void;
+  onQuickLogSavedMeal: (saved: SavedMeal) => void;
+  onDeleteSavedMeal: (id: string) => void;
 }
 
 function getDefaultMealByHour(): MealCategory {
@@ -57,14 +65,19 @@ function getCurrentTimeLabel(): string {
 export const AddMealSheet: React.FC<AddMealSheetProps> = ({
   open,
   initialMode,
+  savedMeals,
   geminiApiKey,
   hapticsEnabled,
   onClose,
   onOpenSettings,
   onLogMeal,
+  onSaveMeal,
+  onQuickLogSavedMeal,
+  onDeleteSavedMeal,
 }) => {
   const [mode, setMode] = useState<AddMealInitialMode>(initialMode);
   const [meal, setMeal] = useState<MealCategory>(() => getDefaultMealByHour());
+  const [saveToMemory, setSaveToMemory] = useState(false);
 
   // Photo AI state
   const [photoPreview, setPhotoPreview] = useState<string | null>(null);
@@ -101,8 +114,9 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
   useEffect(() => {
     if (open) {
       setMode(initialMode);
-      setSource(initialMode);
+      setSource(initialMode === 'saved' ? 'saved' : initialMode);
       setMeal(getDefaultMealByHour());
+      setSaveToMemory(false);
       setErrorMsg(null);
     }
   }, [open, initialMode]);
@@ -249,30 +263,7 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanName = name.trim();
-    if (!cleanName) return;
-
-    const payload: NutritionLogPayload = {
-      type: 'nutrition',
-      date: getTodayISO(),
-      time: getCurrentTimeLabel(),
-      meal,
-      name: cleanName,
-      calories: Math.max(0, Math.round(calories)),
-      protein: Math.max(0, Math.round(protein)),
-      carbs: Math.max(0, Math.round(carbs)),
-      fat: Math.max(0, Math.round(fat)),
-      servingLabel: servingLabel.trim() || '1 serving',
-      source,
-      barcode: product?.barcode,
-      notes: notes.trim(),
-    };
-
-    onLogMeal(payload);
-
-    // Reset transient fields
+  const resetTransientFields = () => {
     setName('');
     setCalories(0);
     setProtein(0);
@@ -287,6 +278,69 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
     setProduct(null);
     setBarcodeInput('');
     setConfidence(null);
+    setSaveToMemory(false);
+  };
+
+  const handleSaveOnly = () => {
+    const cleanName = name.trim();
+    if (!cleanName) return;
+    onSaveMeal({
+      name: cleanName,
+      meal,
+      calories: Math.max(0, Math.round(calories)),
+      protein: Math.max(0, Math.round(protein)),
+      carbs: Math.max(0, Math.round(carbs)),
+      fat: Math.max(0, Math.round(fat)),
+      servingLabel: servingLabel.trim() || '1 serving',
+      notes: notes.trim(),
+    });
+    resetTransientFields();
+    onClose();
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = name.trim();
+    if (!cleanName) return;
+
+    const cleanCal = Math.max(0, Math.round(calories));
+    const cleanPro = Math.max(0, Math.round(protein));
+    const cleanCarbs = Math.max(0, Math.round(carbs));
+    const cleanFat = Math.max(0, Math.round(fat));
+    const cleanServing = servingLabel.trim() || '1 serving';
+    const cleanNotes = notes.trim();
+
+    if (saveToMemory) {
+      onSaveMeal({
+        name: cleanName,
+        meal,
+        calories: cleanCal,
+        protein: cleanPro,
+        carbs: cleanCarbs,
+        fat: cleanFat,
+        servingLabel: cleanServing,
+        notes: cleanNotes,
+      });
+    }
+
+    const payload: NutritionLogPayload = {
+      type: 'nutrition',
+      date: getTodayISO(),
+      time: getCurrentTimeLabel(),
+      meal,
+      name: cleanName,
+      calories: cleanCal,
+      protein: cleanPro,
+      carbs: cleanCarbs,
+      fat: cleanFat,
+      servingLabel: cleanServing,
+      source,
+      barcode: product?.barcode,
+      notes: cleanNotes,
+    };
+
+    onLogMeal(payload);
+    resetTransientFields();
     onClose();
   };
 
@@ -295,6 +349,7 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
     { id: 'text', label: 'Describe', icon: <Sparkles className="h-4 w-4" /> },
     { id: 'barcode', label: 'Barcode', icon: <Barcode className="h-4 w-4" /> },
     { id: 'manual', label: 'Manual', icon: <PenLine className="h-4 w-4" /> },
+    { id: 'saved', label: 'Saved', icon: <Bookmark className="h-4 w-4" /> },
   ];
 
   return (
@@ -331,7 +386,7 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
             </div>
 
             {/* Mode Switcher */}
-            <div className="mt-3 grid grid-cols-4 gap-1.5">
+            <div className="mt-3 grid grid-cols-5 gap-1.5">
               {modeTabs.map((t) => {
                 const active = mode === t.id;
                 return (
@@ -369,6 +424,82 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                 {errorMsg}
               </div>
             )}
+
+            {mode === 'saved' && (
+              <div className="space-y-2.5">
+                {savedMeals.length === 0 ? (
+                  <div className="rounded-2xl border border-dashed border-zinc-800 bg-zinc-950/60 p-6 text-center">
+                    <Bookmark className="mx-auto mb-2 h-6 w-6 text-zinc-500" />
+                    <p className="text-sm font-bold text-white">No saved meals yet</p>
+                    <p className="mt-1 text-xs text-zinc-400">
+                      Create a meal in Manual (or scan one) and tap Save to add it here for 1-click
+                      logging.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode('manual');
+                        setSource('manual');
+                      }}
+                      className="mt-3 inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 text-xs font-extrabold text-zinc-950 active:scale-95"
+                    >
+                      <Plus className="h-4 w-4" />
+                      <span>Create a Meal</span>
+                    </button>
+                  </div>
+                ) : (
+                  savedMeals.map((saved) => (
+                    <div
+                      key={saved.id}
+                      className="flex items-center justify-between gap-2 rounded-2xl border border-zinc-800 bg-zinc-950/80 p-3"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[10px] font-bold text-zinc-300">
+                            {saved.meal}
+                          </span>
+                          <span className="truncate text-[11px] text-zinc-500">
+                            {saved.servingLabel}
+                          </span>
+                        </div>
+                        <p className="mt-1 truncate text-sm font-bold text-white">{saved.name}</p>
+                        <p className="mt-0.5 text-xs font-bold tabular-nums text-zinc-400">
+                          {saved.calories} kcal ·{' '}
+                          <span className="text-emerald-300">{saved.protein}g P</span> ·{' '}
+                          <span className="text-sky-300">{saved.carbs}g C</span> ·{' '}
+                          <span className="text-amber-300">{saved.fat}g F</span>
+                        </p>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onDeleteSavedMeal(saved.id)}
+                          aria-label={`Delete ${saved.name}`}
+                          className="flex h-10 w-10 items-center justify-center rounded-xl text-zinc-500 transition hover:bg-zinc-800 hover:text-rose-400"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onQuickLogSavedMeal(saved);
+                            onClose();
+                          }}
+                          className="flex min-h-[40px] items-center gap-1 rounded-xl bg-emerald-500 px-3 text-xs font-extrabold text-zinc-950 active:scale-95"
+                        >
+                          <Plus className="h-4 w-4" strokeWidth={3} />
+                          <span>Add</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+
+            {mode !== 'saved' && (
+              <>
 
             {/* Mode-Specific Input Panel */}
             {mode === 'photo' && (
@@ -813,14 +944,52 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
               </div>
             </div>
 
-            <button
-              type="submit"
-              disabled={!name.trim() || isBusy}
-              className="flex min-h-[54px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-base font-extrabold text-zinc-950 shadow-md shadow-emerald-500/20 transition hover:bg-emerald-400 active:scale-[0.98] disabled:bg-zinc-800 disabled:text-zinc-500 disabled:shadow-none"
-            >
-              <Check className="h-5 w-5" strokeWidth={3} />
-              <span>Log Food</span>
-            </button>
+            {/* Save to Quick Meals Toggle */}
+            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/70 px-3.5 py-2.5">
+              <div className="flex items-center gap-2">
+                <Bookmark
+                  className={`h-4 w-4 ${saveToMemory ? 'text-emerald-400' : 'text-zinc-500'}`}
+                />
+                <div>
+                  <p className="text-xs font-bold text-zinc-200">Save to Quick Meals</p>
+                  <p className="text-[11px] text-zinc-500">
+                    Remember for 1-click logging next time
+                  </p>
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={saveToMemory}
+                onChange={(e) => {
+                  triggerHaptic(8, hapticsEnabled);
+                  setSaveToMemory(e.target.checked);
+                }}
+                className="h-5 w-5 accent-emerald-500"
+              />
+            </label>
+
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                disabled={!name.trim() || isBusy}
+                onClick={handleSaveOnly}
+                className="flex min-h-[54px] items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-800 px-3 text-xs font-extrabold text-zinc-100 transition hover:bg-zinc-700 active:scale-[0.98] disabled:opacity-45"
+              >
+                <Bookmark className="h-4 w-4 text-emerald-400" />
+                <span>Save Only</span>
+              </button>
+
+              <button
+                type="submit"
+                disabled={!name.trim() || isBusy}
+                className="col-span-2 flex min-h-[54px] items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-base font-extrabold text-zinc-950 shadow-md shadow-emerald-500/20 transition hover:bg-emerald-400 active:scale-[0.98] disabled:bg-zinc-800 disabled:text-zinc-500 disabled:shadow-none"
+              >
+                <Check className="h-5 w-5" strokeWidth={3} />
+                <span>Log Food</span>
+              </button>
+            </div>
+              </>
+            )}
           </form>
         </div>
       </div>

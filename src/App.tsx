@@ -33,6 +33,7 @@ import type {
   OfflineNutritionEntry,
   OfflineQueueEntry,
   QueueItem,
+  SavedMeal,
   SessionLogEntry,
   StepsLogEntry,
   ToastMessage,
@@ -61,6 +62,7 @@ import {
   loadNutritionLog,
   loadOfflineNutrition,
   loadOfflineQueue,
+  loadSavedMeals,
   loadSessionLog,
   loadSettings,
   loadStepsLog,
@@ -73,6 +75,7 @@ import {
   saveNutritionLog,
   saveOfflineNutrition,
   saveOfflineQueue,
+  saveSavedMeals,
   saveSessionLog,
   saveSettings,
   saveStepsLog,
@@ -106,6 +109,7 @@ export function App() {
   const [offlineNutrition, setOfflineNutrition] = useState<OfflineNutritionEntry[]>(() =>
     loadOfflineNutrition()
   );
+  const [savedMeals, setSavedMeals] = useState<SavedMeal[]>(() => loadSavedMeals());
   const [weeklyStats, setWeeklyStats] = useState<WeeklyStatsData | null>(() =>
     loadCachedStats()
   );
@@ -209,6 +213,10 @@ export function App() {
   useEffect(() => {
     saveOfflineNutrition(offlineNutrition);
   }, [offlineNutrition]);
+
+  useEffect(() => {
+    saveSavedMeals(savedMeals);
+  }, [savedMeals]);
 
   useEffect(() => {
     if (weeklyStats) {
@@ -805,6 +813,90 @@ export function App() {
     [settings.hapticsEnabled, showToast]
   );
 
+  const handleSaveMeal = useCallback(
+    (mealData: Omit<SavedMeal, 'id' | 'createdAt' | 'useCount'>) => {
+      const cleanName = mealData.name.trim();
+      if (!cleanName) return;
+      triggerHaptic(12, settings.hapticsEnabled);
+      const now = new Date().toISOString();
+      let updatedExisting = false;
+
+      setSavedMeals((prev) => {
+        const idx = prev.findIndex(
+          (m) => m.name.trim().toLowerCase() === cleanName.toLowerCase()
+        );
+        if (idx >= 0) {
+          updatedExisting = true;
+          const next = [...prev];
+          next[idx] = {
+            ...next[idx],
+            ...mealData,
+            name: cleanName,
+          };
+          return next;
+        }
+        const created: SavedMeal = {
+          ...mealData,
+          name: cleanName,
+          id: makeLocalId(),
+          createdAt: now,
+          useCount: 0,
+        };
+        return [created, ...prev];
+      });
+
+      showToast(
+        updatedExisting ? `Updated "${cleanName}" in Quick Meals` : `Saved "${cleanName}" to Quick Meals`,
+        'success'
+      );
+    },
+    [settings.hapticsEnabled, showToast]
+  );
+
+  const handleDeleteSavedMeal = useCallback(
+    (id: string) => {
+      triggerHaptic(12, settings.hapticsEnabled);
+      setSavedMeals((prev) => prev.filter((m) => m.id !== id));
+      showToast('Removed from Quick Meals', 'info');
+    },
+    [settings.hapticsEnabled, showToast]
+  );
+
+  const handleQuickLogSavedMeal = useCallback(
+    (saved: SavedMeal) => {
+      const timeLabel = new Date().toLocaleTimeString(undefined, {
+        hour: 'numeric',
+        minute: '2-digit',
+      });
+      const payload: NutritionLogPayload = {
+        type: 'nutrition',
+        date: getTodayISO(),
+        time: timeLabel,
+        meal: saved.meal,
+        name: saved.name,
+        calories: saved.calories,
+        protein: saved.protein,
+        carbs: saved.carbs,
+        fat: saved.fat,
+        servingLabel: saved.servingLabel,
+        source: 'saved',
+        notes: saved.notes,
+      };
+
+      const now = new Date().toISOString();
+      setSavedMeals((prev) =>
+        prev.map((m) =>
+          m.id === saved.id
+            ? { ...m, useCount: m.useCount + 1, lastUsedAt: now }
+            : m
+        )
+      );
+
+      handleLogMeal(payload);
+    },
+    [handleLogMeal]
+  );
+
   const handleCopyRecap = useCallback(
     (text: string) => {
       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -1317,6 +1409,7 @@ export function App() {
 
               <NutritionView
                 entries={nutritionLog}
+                savedMeals={savedMeals}
                 calorieTarget={settings.calorieTarget}
                 proteinTarget={settings.proteinTarget}
                 pendingCount={offlineNutrition.length}
@@ -1340,6 +1433,9 @@ export function App() {
                 onLogWeight={handleLogWeight}
                 onRetryOffline={() => void retryOfflineQueue(false)}
                 onDeleteEntry={handleDeleteNutritionEntry}
+                onQuickLogSavedMeal={handleQuickLogSavedMeal}
+                onSaveMeal={handleSaveMeal}
+                onDeleteSavedMeal={handleDeleteSavedMeal}
               />
             </div>
           ) : activeTab === 'stats' ? (
@@ -1423,11 +1519,15 @@ export function App() {
       <AddMealSheet
         open={showAddMeal}
         initialMode={addMealMode}
+        savedMeals={savedMeals}
         geminiApiKey={settings.geminiApiKey}
         hapticsEnabled={settings.hapticsEnabled}
         onClose={() => setShowAddMeal(false)}
         onOpenSettings={() => setShowSettings(true)}
         onLogMeal={handleLogMeal}
+        onSaveMeal={handleSaveMeal}
+        onQuickLogSavedMeal={handleQuickLogSavedMeal}
+        onDeleteSavedMeal={handleDeleteSavedMeal}
       />
 
       <MovementSheet

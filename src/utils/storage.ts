@@ -6,6 +6,7 @@ import type {
   OfflineNutritionEntry,
   OfflineQueueEntry,
   QueueItem,
+  SavedMeal,
   SessionLogEntry,
   StepsLogEntry,
   WeeklyStatsData,
@@ -112,6 +113,14 @@ export function loadOfflineNutrition(): OfflineNutritionEntry[] {
 
 export function saveOfflineNutrition(entries: OfflineNutritionEntry[]): void {
   writeJSON(STORAGE_KEYS.offlineNutrition, entries);
+}
+
+export function loadSavedMeals(): SavedMeal[] {
+  return readJSON<SavedMeal[]>(STORAGE_KEYS.savedMeals, []);
+}
+
+export function saveSavedMeals(meals: SavedMeal[]): void {
+  writeJSON(STORAGE_KEYS.savedMeals, meals);
 }
 
 export function loadCachedStats(): WeeklyStatsData | null {

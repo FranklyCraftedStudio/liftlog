@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
   Barcode,
+  Bookmark,
+  BookmarkCheck,
   Camera,
   Check,
   CloudUpload,
@@ -8,16 +10,19 @@ import {
   Flame,
   Footprints,
   PenLine,
+  Plus,
   Scale,
   Sparkles,
   Trash2,
   Utensils,
+  X,
 } from 'lucide-react';
 import { getTodayISO } from '../config';
 import type {
   ActivityBurnEntry,
   NutritionLogEntry,
   NutritionSource,
+  SavedMeal,
   WeightLogEntry,
 } from '../types';
 import { triggerHaptic } from '../utils/feedback';
@@ -26,6 +31,7 @@ import { NumberStepper } from './NumberStepper';
 
 interface NutritionViewProps {
   entries: NutritionLogEntry[];
+  savedMeals: SavedMeal[];
   calorieTarget: number;
   proteinTarget: number;
   pendingCount: number;
@@ -41,6 +47,9 @@ interface NutritionViewProps {
   onLogWeight: (weight: number, notes: string) => void;
   onRetryOffline: () => void;
   onDeleteEntry: (localId: string) => void;
+  onQuickLogSavedMeal: (saved: SavedMeal) => void;
+  onSaveMeal: (mealData: Omit<SavedMeal, 'id' | 'createdAt' | 'useCount'>) => void;
+  onDeleteSavedMeal: (id: string) => void;
 }
 
 const SOURCE_LABELS: Record<NutritionSource, string> = {
@@ -48,10 +57,12 @@ const SOURCE_LABELS: Record<NutritionSource, string> = {
   text: 'AI Estimate',
   barcode: 'Barcode',
   manual: 'Manual',
+  saved: 'Quick Meal',
 };
 
 export const NutritionView: React.FC<NutritionViewProps> = ({
   entries,
+  savedMeals,
   calorieTarget,
   proteinTarget,
   pendingCount,
@@ -67,6 +78,9 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
   onLogWeight,
   onRetryOffline,
   onDeleteEntry,
+  onQuickLogSavedMeal,
+  onSaveMeal,
+  onDeleteSavedMeal,
 }) => {
   const today = getTodayISO();
   const todayEntries = entries.filter((e) => e.payload.date === today);
@@ -402,6 +416,81 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
         </button>
       </div>
 
+      {/* Quick Meals (Mini Memory) */}
+      <section className="rounded-2xl border border-zinc-800/90 bg-zinc-900/90 p-3">
+        <div className="mb-2 flex items-center justify-between">
+          <div className="flex items-center gap-1.5">
+            <Bookmark className="h-3.5 w-3.5 text-emerald-400" />
+            <h2 className="text-xs font-extrabold uppercase tracking-wider text-zinc-300">
+              Quick Meals
+            </h2>
+            {savedMeals.length > 0 && (
+              <span className="rounded-full bg-zinc-800 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-zinc-400">
+                {savedMeals.length}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => onOpenAddMeal('manual')}
+            className="flex items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-bold text-emerald-300 transition active:scale-95"
+          >
+            <Plus className="h-3 w-3" />
+            <span>Create</span>
+          </button>
+        </div>
+
+        {savedMeals.length === 0 ? (
+          <p className="text-xs text-zinc-400">
+            Save go-to meals with <span className="font-semibold text-zinc-300">Create</span> or
+            tap the bookmark icon on any logged meal for 1-click reuse.
+          </p>
+        ) : (
+          <div className="flex gap-2 overflow-x-auto pb-1">
+            {savedMeals.map((saved) => (
+              <div
+                key={saved.id}
+                className="relative flex w-[168px] shrink-0 flex-col justify-between rounded-xl border border-zinc-800 bg-zinc-950/90 p-2.5 transition hover:border-emerald-500/40"
+              >
+                <button
+                  type="button"
+                  onClick={() => onDeleteSavedMeal(saved.id)}
+                  aria-label={`Remove ${saved.name} from Quick Meals`}
+                  className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-800 hover:text-rose-400"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onQuickLogSavedMeal(saved)}
+                  className="flex h-full w-full flex-col justify-between pr-5 text-left active:scale-[0.98]"
+                >
+                  <div>
+                    <span className="inline-block rounded-full bg-zinc-800 px-1.5 py-0.5 text-[9px] font-bold text-zinc-400">
+                      {saved.meal}
+                    </span>
+                    <p className="mt-1 line-clamp-2 text-xs font-bold leading-snug text-white">
+                      {saved.name}
+                    </p>
+                  </div>
+
+                  <div className="mt-2 flex items-center justify-between gap-1 text-[11px] font-bold tabular-nums">
+                    <span className="text-zinc-300">
+                      {saved.calories} <span className="text-zinc-500">kcal</span> ·{' '}
+                      <span className="text-emerald-300">{saved.protein}g P</span>
+                    </span>
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-300">
+                      <Plus className="h-3 w-3" strokeWidth={3} />
+                    </span>
+                  </div>
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
       {/* Explicitly Logged Workout Burns Today */}
       {todayActivities.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
@@ -480,6 +569,45 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
                         {statusLabel}
                       </span>
                     </div>
+                    {(() => {
+                      const isSaved = savedMeals.some(
+                        (m) => m.name.trim().toLowerCase() === entry.payload.name.trim().toLowerCase()
+                      );
+                      return (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onSaveMeal({
+                              name: entry.payload.name,
+                              meal: entry.payload.meal,
+                              calories: entry.payload.calories,
+                              protein: entry.payload.protein,
+                              carbs: entry.payload.carbs,
+                              fat: entry.payload.fat,
+                              servingLabel: entry.payload.servingLabel,
+                              notes: entry.payload.notes,
+                            })
+                          }
+                          aria-label={
+                            isSaved
+                              ? `${entry.payload.name} saved in Quick Meals`
+                              : `Save ${entry.payload.name} to Quick Meals`
+                          }
+                          title={isSaved ? 'Saved in Quick Meals' : 'Save to Quick Meals'}
+                          className={`flex h-8 w-8 items-center justify-center rounded-lg transition ${
+                            isSaved
+                              ? 'text-emerald-400 hover:bg-zinc-800'
+                              : 'text-zinc-500 hover:bg-zinc-800 hover:text-emerald-300'
+                          }`}
+                        >
+                          {isSaved ? (
+                            <BookmarkCheck className="h-3.5 w-3.5" />
+                          ) : (
+                            <Bookmark className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      );
+                    })()}
                     <button
                       type="button"
                       onClick={() => onDeleteEntry(entry.localId)}
