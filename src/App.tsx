@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, CloudUpload, Heart, Plus, RefreshCw } from 'lucide-react';
+import { CheckCircle2, CloudUpload, Heart, Plus, RefreshCw, Sun } from 'lucide-react';
 import { AddExerciseSheet } from './components/AddExerciseSheet';
 import { AddMealSheet, type AddMealInitialMode } from './components/AddMealSheet';
 import { BottomNav } from './components/BottomNav';
@@ -10,6 +10,7 @@ import { QueueCard } from './components/QueueCard';
 import { RestTimerBanner, type RestTimerState } from './components/RestTimerBanner';
 import { SessionLogView } from './components/SessionLogView';
 import { SettingsModal } from './components/SettingsModal';
+import { StatsView } from './components/StatsView';
 import { Toast } from './components/Toast';
 import { getTodayISO } from './config';
 import { fetchQueueAndExercises, postLoggedSet, postNutritionLog } from './services/api';
@@ -24,6 +25,7 @@ import type {
   QueueItem,
   SessionLogEntry,
   ToastMessage,
+  WeeklyStatsData,
 } from './types';
 import { playLogConfirmCue, triggerHaptic, unlockAudio } from './utils/feedback';
 import {
@@ -36,6 +38,7 @@ import {
 import {
   loadCachedExercises,
   loadCachedQueue,
+  loadCachedStats,
   loadLastSyncAt,
   loadNutritionLog,
   loadOfflineNutrition,
@@ -44,6 +47,7 @@ import {
   loadSettings,
   saveCachedExercises,
   saveCachedQueue,
+  saveCachedStats,
   saveLastSyncAt,
   saveNutritionLog,
   saveOfflineNutrition,
@@ -79,6 +83,10 @@ export function App() {
   const [offlineNutrition, setOfflineNutrition] = useState<OfflineNutritionEntry[]>(() =>
     loadOfflineNutrition()
   );
+  const [weeklyStats, setWeeklyStats] = useState<WeeklyStatsData | null>(() =>
+    loadCachedStats()
+  );
+  const [dismissedSundayBanner, setDismissedSundayBanner] = useState<boolean>(false);
   const [lastSyncAt, setLastSyncAt] = useState<string | null>(() => loadLastSyncAt());
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('queue');
@@ -168,6 +176,12 @@ export function App() {
   useEffect(() => {
     saveOfflineNutrition(offlineNutrition);
   }, [offlineNutrition]);
+
+  useEffect(() => {
+    if (weeklyStats) {
+      saveCachedStats(weeklyStats);
+    }
+  }, [weeklyStats]);
 
   // Start or reset rest timer
   const startRestTimer = useCallback((seconds: number) => {
@@ -379,6 +393,9 @@ export function App() {
         setQueue(data.queue);
         if (data.exercises.length > 0) {
           setExercises(data.exercises);
+        }
+        if (data.stats) {
+          setWeeklyStats(data.stats);
         }
         const nowIso = new Date().toISOString();
         setLastSyncAt(nowIso);
@@ -743,6 +760,25 @@ export function App() {
     [settings.hapticsEnabled, showToast]
   );
 
+  const handleCopyRecap = useCallback(
+    (text: string) => {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        void navigator.clipboard
+          .writeText(text)
+          .then(() => showToast('Weekly recap copied to clipboard!', 'success'))
+          .catch(() => showToast('Could not copy automatically', 'warning'));
+      } else {
+        showToast('Clipboard unavailable in this browser', 'warning');
+      }
+    },
+    [showToast]
+  );
+
+  const isSundayMorning = useMemo(() => {
+    const now = new Date();
+    return now.getDay() === 0 && now.getHours() < 13;
+  }, []);
+
   const todayMealCount = useMemo(() => {
     const today = getTodayISO();
     return nutritionLog.filter((e) => e.payload.date === today).length;
@@ -772,6 +808,37 @@ export function App() {
         <div className="mx-auto max-w-lg px-3 pb-24 pt-3.5">
           {activeTab === 'queue' ? (
             <div className="space-y-3.5">
+              {/* Sunday Morning Nutrition Recap Prompt */}
+              {isSundayMorning && !dismissedSundayBanner && (
+                <div className="flex items-center justify-between gap-2 rounded-2xl border border-amber-400/35 bg-gradient-to-r from-amber-500/15 to-emerald-500/10 px-3.5 py-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDismissedSundayBanner(true);
+                      setActiveTab('stats');
+                    }}
+                    className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                  >
+                    <Sun className="h-5 w-5 shrink-0 text-amber-300" />
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-extrabold text-white">
+                        Sunday Nutrition Recap Ready
+                      </p>
+                      <p className="truncate text-xs text-amber-200/85">
+                        Tap to view your weekly calories, protein &amp; lifting stats
+                      </p>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDismissedSundayBanner(true)}
+                    className="shrink-0 rounded-lg px-2 py-1 text-xs font-bold text-zinc-400 hover:text-white"
+                  >
+                    Hide
+                  </button>
+                </div>
+              )}
+
               {/* Live Heart Rate Strip when connected */}
               {hrStatus === 'connected' && (
                 <button
@@ -899,6 +966,18 @@ export function App() {
               onRetryOffline={() => void retryOfflineQueue(false)}
               onDeleteEntry={handleDeleteNutritionEntry}
             />
+          ) : activeTab === 'stats' ? (
+            <StatsView
+              stats={weeklyStats}
+              nutritionLog={nutritionLog}
+              sessionLog={sessionLog}
+              calorieTarget={settings.calorieTarget}
+              proteinTarget={settings.proteinTarget}
+              isMockMode={isMockMode}
+              isSyncing={isSyncing}
+              onRefresh={handleRefresh}
+              onCopyRecap={handleCopyRecap}
+            />
           ) : (
             <SessionLogView
               entries={sessionLog}
@@ -949,6 +1028,7 @@ export function App() {
         pendingNutritionCount={offlineNutrition.length}
         sessionCount={sessionLog.length}
         pendingCount={offlineQueue.length}
+        isSundayMorning={isSundayMorning}
         onSelectTab={(tab) => {
           triggerHaptic(8, settings.hapticsEnabled);
           setActiveTab(tab);

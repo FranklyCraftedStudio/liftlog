@@ -1,5 +1,5 @@
 import React from 'react';
-import { ClipboardCheck, ListChecks, Utensils } from 'lucide-react';
+import { BarChart3, ClipboardCheck, ListChecks, Utensils } from 'lucide-react';
 import type { ActiveTab } from '../types';
 
 interface BottomNavProps {
@@ -9,6 +9,7 @@ interface BottomNavProps {
   pendingNutritionCount: number;
   sessionCount: number;
   pendingCount: number;
+  isSundayMorning: boolean;
   onSelectTab: (tab: ActiveTab) => void;
 }
 
@@ -19,6 +20,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
   pendingNutritionCount,
   sessionCount,
   pendingCount,
+  isSundayMorning,
   onSelectTab,
 }) => {
   return (
@@ -26,7 +28,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
       aria-label="Primary Navigation"
       className="pb-safe shrink-0 border-t border-zinc-800/90 bg-zinc-950/95 backdrop-blur-md"
     >
-      <div className="mx-auto grid max-w-lg grid-cols-3 px-2 py-1.5">
+      <div className="mx-auto grid max-w-lg grid-cols-4 px-1.5 py-1.5">
         <button
           type="button"
           onClick={() => onSelectTab('queue')}
@@ -73,6 +75,24 @@ export const BottomNav: React.FC<BottomNavProps> = ({
 
         <button
           type="button"
+          onClick={() => onSelectTab('stats')}
+          className={`flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-xl transition active:scale-95 ${
+            activeTab === 'stats'
+              ? 'text-emerald-400'
+              : 'text-zinc-400 hover:text-zinc-200'
+          }`}
+        >
+          <div className="relative">
+            <BarChart3 className="h-5 w-5" strokeWidth={activeTab === 'stats' ? 2.4 : 2} />
+            {isSundayMorning && activeTab !== 'stats' && (
+              <span className="absolute -right-1.5 -top-1 h-2.5 w-2.5 rounded-full bg-amber-400 ring-2 ring-zinc-950" />
+            )}
+          </div>
+          <span className="text-[11px] font-bold tracking-wide">Stats</span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => onSelectTab('session')}
           className={`flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-xl transition active:scale-95 ${
             activeTab === 'session'
@@ -95,7 +115,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
               </span>
             ) : null}
           </div>
-          <span className="text-[11px] font-bold tracking-wide">Session Log</span>
+          <span className="text-[11px] font-bold tracking-wide">Log</span>
         </button>
       </div>
     </nav>

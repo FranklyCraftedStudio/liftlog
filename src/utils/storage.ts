@@ -6,6 +6,7 @@ import type {
   OfflineQueueEntry,
   QueueItem,
   SessionLogEntry,
+  WeeklyStatsData,
 } from '../types';
 
 function readJSON<T>(key: string, fallback: T): T {
@@ -108,6 +109,14 @@ export function loadOfflineNutrition(): OfflineNutritionEntry[] {
 
 export function saveOfflineNutrition(entries: OfflineNutritionEntry[]): void {
   writeJSON(STORAGE_KEYS.offlineNutrition, entries);
+}
+
+export function loadCachedStats(): WeeklyStatsData | null {
+  return readJSON<WeeklyStatsData | null>(STORAGE_KEYS.statsCache, null);
+}
+
+export function saveCachedStats(stats: WeeklyStatsData): void {
+  writeJSON(STORAGE_KEYS.statsCache, stats);
 }
 
 export function loadLastSyncAt(): string | null {

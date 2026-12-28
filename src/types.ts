@@ -13,6 +13,51 @@ export interface QueueItem {
 export interface QueueApiResponse {
   queue: QueueItem[];
   exercises: string[];
+  stats?: WeeklyStatsData;
+}
+
+export interface WeeklySummaryRow {
+  week: string;
+  retaDose: string;
+  avgWeight: string;
+  liftingDays: number;
+  totalSets: number;
+  totalVolume: number;
+  runningSessions: number;
+  totalMiles: number;
+  notes?: string;
+}
+
+export interface PersonalRecordRow {
+  exercise: string;
+  muscleGroup: string;
+  bestWeight: string;
+  setsReps: string;
+  dateAchieved: string;
+}
+
+export interface DailyNutritionStat {
+  date: string;
+  calories: number;
+  protein: number;
+  carbs: number;
+  fat: number;
+  meals: number;
+}
+
+export interface WeeklyStatsData {
+  generatedAt: string;
+  currentWeekTab: string;
+  totals: {
+    exercisesLogged: number;
+    liftingDays: number;
+    cardioSessions: number;
+    currentRetaDose: string;
+    proteinTarget: number;
+  };
+  weeks: WeeklySummaryRow[];
+  prs: PersonalRecordRow[];
+  dailyNutrition: DailyNutritionStat[];
 }
 
 export interface LogSetPayload {
@@ -141,4 +186,4 @@ export interface ToastMessage {
   variant: 'success' | 'warning' | 'info' | 'error';
 }
 
-export type ActiveTab = 'queue' | 'nutrition' | 'session';
+export type ActiveTab = 'queue' | 'nutrition' | 'stats' | 'session';

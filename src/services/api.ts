@@ -1,4 +1,4 @@
-import { createMockQueue, getTodayISO, MOCK_EXERCISES } from '../config';
+import { createMockQueue, createMockStats, getTodayISO, MOCK_EXERCISES } from '../config';
 import type {
   LogSetPayload,
   LogSetResponse,
@@ -39,6 +39,7 @@ export async function fetchQueueAndExercises(apiUrl: string): Promise<QueueApiRe
     return {
       queue: createMockQueue(),
       exercises: [...MOCK_EXERCISES],
+      stats: createMockStats(),
     };
   }
 
@@ -74,6 +75,7 @@ export async function fetchQueueAndExercises(apiUrl: string): Promise<QueueApiRe
     return {
       queue,
       exercises: Array.from(mergedSet),
+      stats: data.stats && typeof data.stats === 'object' ? data.stats : undefined,
     };
   } finally {
     window.clearTimeout(timeout);

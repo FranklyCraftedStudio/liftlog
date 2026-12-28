@@ -1,6 +1,6 @@
 /**
  * LiftLog <-> Master Workout & Retatrutide Tracker
- * Google Apps Script Web App API (doGet & doPost)
+ * Google Apps Script Web App API (doGet & doPost) + Sunday Morning Nutrition & Stats Recap Email
  *
  * Tabs used:
  * - Active_Queue: Cols A:H -> ID | Date | Muscle Group | Exercise | Target Sets | Target Reps | Target Weight | Notes
@@ -8,12 +8,23 @@
  *     Row 8 headers (B:J): Date | Muscle Group | Exercise | Sets | Reps | Weight (lb) | Volume (lb) | RIR / Effort | Notes
  *     Rows 9..45: Lifting Log entries (Col H already holds Volume formula — preserved!)
  *     Row 46: Total row
- * - Lift History: Col A unique exercises (plus all "Wk of ..." tabs scanned for completeness)
+ * - Dashboard & PRs: Weekly Overview (B12:J24), KPIs (B6/E6/H6/B8), PRs (B38:G51)
+ * - Lift History: Col A unique exercises
+ * - Nutrition_Log: Auto-created on first meal log (Cols A:K)
+ *
+ * SUNDAY MORNING EMAIL RECAP SETUP:
+ * 1. Open Apps Script -> select "installSundayRecapTrigger" in the top function dropdown -> click Run.
+ * 2. Approve Gmail send permissions once. Every Sunday between 8-9 AM, you'll receive a full
+ *    Nutrition + Lifting + Retatrutide recap email!
+ * 3. To test immediately, select "sendSundayNutritionRecap" -> click Run.
  */
 
 const QUEUE_SHEET_NAME = 'Active_Queue';
 const LIFT_HISTORY_SHEET_NAME = 'Lift History';
+const DASHBOARD_SHEET_NAME = 'Dashboard & PRs';
 const NUTRITION_SHEET_NAME = 'Nutrition_Log';
+const DEFAULT_CALORIE_TARGET = 2200;
+const DEFAULT_PROTEIN_TARGET = 150;
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 function doGet() {
@@ -22,7 +33,8 @@ function doGet() {
     const tz = ss.getSpreadsheetTimeZone();
     const queue = readActiveQueue_(ss, tz);
     const exercises = readAllExercises_(ss, queue);
-    return jsonResponse_({ queue, exercises });
+    const stats = readWeeklyStats_(ss, tz);
+    return jsonResponse_({ queue: queue, exercises: exercises, stats: stats });
   } catch (err) {
     return jsonResponse_({
       ok: false,
@@ -53,18 +65,20 @@ function doPost(e) {
 
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const tz = ss.getSpreadsheetTimeZone();
-    const dateStr = String(payload.date || '').trim() || Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+    const dateStr =
+      String(payload.date || '').trim() || Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
     const dateObj = parseIsoDateLocal_(dateStr);
 
     const muscleGroup = String(payload.muscleGroup || 'Other').trim();
     const sets = Number(payload.sets) || 0;
     const reps = Number(payload.reps) || 0;
     const weight = Number(payload.weight) || 0;
-    const rir = payload.rir !== undefined && payload.rir !== null ? String(payload.rir).trim() : '';
-    const notes = payload.notes !== undefined && payload.notes !== null ? String(payload.notes).trim() : '';
+    const rir =
+      payload.rir !== undefined && payload.rir !== null ? String(payload.rir).trim() : '';
+    const notes =
+      payload.notes !== undefined && payload.notes !== null ? String(payload.notes).trim() : '';
     const queueId = String(payload.queueId || '').trim();
 
-    // 1. Resolve Sunday-start weekly tab (e.g. "Wk of Dec 27")
     const tabName = getWeeklyTabName_(dateObj);
     const weekSheet = ss.getSheetByName(tabName);
     if (!weekSheet) {
@@ -74,26 +88,39 @@ function doPost(e) {
       });
     }
 
-    // 2. Find first empty Lifting Log row (between row 9 and the "Total" row)
     const targetRow = findOrInsertNextLiftRow_(weekSheet);
 
-    // 3. Write B:G (Date, Muscle Group, Exercise, Sets, Reps, Weight)
-    //    Write real Date object in Col B so ISNUMBER() formulas on Dashboard & Lift History work!
-    weekSheet.getRange(targetRow, 2, 1, 6).setValues([[dateObj, muscleGroup, exercise, sets, reps, weight]]);
+    // Write B:G with real Date object in Col B so Dashboard & Lift History formulas work
+    weekSheet
+      .getRange(targetRow, 2, 1, 6)
+      .setValues([[dateObj, muscleGroup, exercise, sets, reps, weight]]);
     weekSheet.getRange(targetRow, 2).setNumberFormat('yyyy-mm-dd');
 
     // Preserve Col H Volume formula (or restore if empty)
     const volCell = weekSheet.getRange(targetRow, 8);
     if (!volCell.getFormula()) {
       volCell
-        .setFormula('=IF(AND(ISNUMBER(E' + targetRow + '),ISNUMBER(F' + targetRow + '),ISNUMBER(G' + targetRow + ')),E' + targetRow + '*F' + targetRow + '*G' + targetRow + ',"—")')
+        .setFormula(
+          '=IF(AND(ISNUMBER(E' +
+            targetRow +
+            '),ISNUMBER(F' +
+            targetRow +
+            '),ISNUMBER(G' +
+            targetRow +
+            ')),E' +
+            targetRow +
+            '*F' +
+            targetRow +
+            '*G' +
+            targetRow +
+            ',"—")'
+        )
         .setNumberFormat('#,##0');
     }
 
     // Write I:J (RIR / Effort, Notes)
     weekSheet.getRange(targetRow, 9, 1, 2).setValues([[rir, notes]]);
 
-    // 4. Remove completed item from Active_Queue if queueId was provided
     if (queueId) {
       removeQueueItemById_(ss, queueId);
     }
@@ -110,7 +137,360 @@ function doPost(e) {
   }
 }
 
-/* ==================== Helpers ==================== */
+/* ==================== Sunday Morning Automated Recap Email ==================== */
+
+/**
+ * Run this function ONCE from the Apps Script editor to schedule the
+ * automatic Sunday morning (8:00-9:00 AM) Nutrition & Training Recap email.
+ */
+function installSundayRecapTrigger() {
+  const existing = ScriptApp.getProjectTriggers();
+  for (let i = 0; i < existing.length; i++) {
+    if (existing[i].getHandlerFunction() === 'sendSundayNutritionRecap') {
+      ScriptApp.deleteTrigger(existing[i]);
+    }
+  }
+
+  ScriptApp.newTrigger('sendSundayNutritionRecap')
+    .timeBased()
+    .onWeekDay(ScriptApp.WeekDay.SUNDAY)
+    .atHour(8)
+    .create();
+
+  Logger.log('Installed Sunday 8 AM Nutrition & Stats Recap trigger.');
+}
+
+/**
+ * Sends a clean HTML Sunday Morning Nutrition & Weekly Training Recap email
+ * covering the completed Sunday-Saturday week to the spreadsheet owner.
+ */
+function sendSundayNutritionRecap() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const tz = ss.getSpreadsheetTimeZone();
+  const recipient = Session.getEffectiveUser().getEmail() || Session.getActiveUser().getEmail();
+  if (!recipient) {
+    throw new Error('Could not determine recipient email address.');
+  }
+
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const thisSunday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - today.getDay());
+  const startSunday = new Date(thisSunday.getFullYear(), thisSunday.getMonth(), thisSunday.getDate() - 7);
+  const endSaturday = new Date(thisSunday.getFullYear(), thisSunday.getMonth(), thisSunday.getDate() - 1);
+
+  const weekTabName = getWeeklyTabName_(startSunday);
+  const rangeLabel =
+    MONTHS_SHORT[startSunday.getMonth()] +
+    ' ' +
+    startSunday.getDate() +
+    ' – ' +
+    MONTHS_SHORT[endSaturday.getMonth()] +
+    ' ' +
+    endSaturday.getDate();
+
+  const stats = readWeeklyStats_(ss, tz);
+  const dailyMap = {};
+  for (let i = 0; i < stats.dailyNutrition.length; i++) {
+    dailyMap[stats.dailyNutrition[i].date] = stats.dailyNutrition[i];
+  }
+
+  const days = [];
+  let loggedDays = 0;
+  let sumCal = 0;
+  let sumPro = 0;
+  let sumCarb = 0;
+  let sumFat = 0;
+  let proteinHitDays = 0;
+
+  for (let d = 0; d < 7; d++) {
+    const dt = new Date(startSunday.getFullYear(), startSunday.getMonth(), startSunday.getDate() + d);
+    const iso = Utilities.formatDate(dt, tz, 'yyyy-MM-dd');
+    const dayLabel = Utilities.formatDate(dt, tz, 'EEE, MMM d');
+    const row = dailyMap[iso] || { date: iso, calories: 0, protein: 0, carbs: 0, fat: 0, meals: 0 };
+    days.push({ label: dayLabel, stat: row });
+    if (row.meals > 0 || row.calories > 0) {
+      loggedDays++;
+      sumCal += row.calories;
+      sumPro += row.protein;
+      sumCarb += row.carbs;
+      sumFat += row.fat;
+      if (row.protein >= DEFAULT_PROTEIN_TARGET) proteinHitDays++;
+    }
+  }
+
+  const avgCal = loggedDays > 0 ? Math.round(sumCal / loggedDays) : 0;
+  const avgPro = loggedDays > 0 ? Math.round(sumPro / loggedDays) : 0;
+  const avgCarb = loggedDays > 0 ? Math.round(sumCarb / loggedDays) : 0;
+  const avgFat = loggedDays > 0 ? Math.round(sumFat / loggedDays) : 0;
+
+  // Find matching weekly lifting stats (or latest completed week)
+  let weekRow = null;
+  for (let w = 0; w < stats.weeks.length; w++) {
+    if (stats.weeks[w].week === weekTabName) {
+      weekRow = stats.weeks[w];
+      break;
+    }
+  }
+  if (!weekRow && stats.weeks.length > 0) {
+    weekRow = stats.weeks[stats.weeks.length - 1];
+  }
+
+  const dayRowsHtml = days
+    .map(function (item) {
+      const s = item.stat;
+      const hitBadge =
+        s.protein >= DEFAULT_PROTEIN_TARGET
+          ? '<span style="color:#10b981;font-weight:700;">✓</span>'
+          : '<span style="color:#71717a;">—</span>';
+      return (
+        '<tr>' +
+        '<td style="padding:8px 10px;border-bottom:1px solid #27272a;color:#e4e4e7;">' +
+        item.label +
+        '</td>' +
+        '<td style="padding:8px 10px;border-bottom:1px solid #27272a;text-align:right;color:#ffffff;font-weight:700;">' +
+        (s.calories > 0 ? s.calories.toLocaleString() + ' kcal' : '—') +
+        '</td>' +
+        '<td style="padding:8px 10px;border-bottom:1px solid #27272a;text-align:right;color:#34d399;font-weight:700;">' +
+        (s.protein > 0 ? s.protein + 'g' : '—') +
+        ' ' +
+        hitBadge +
+        '</td>' +
+        '<td style="padding:8px 10px;border-bottom:1px solid #27272a;text-align:right;color:#a1a1aa;">' +
+        (s.carbs > 0 || s.fat > 0 ? s.carbs + 'g C / ' + s.fat + 'g F' : '—') +
+        '</td>' +
+        '</tr>'
+      );
+    })
+    .join('');
+
+  const trainingHtml = weekRow
+    ? '<div style="margin-top:18px;padding:16px;background:#18181b;border:1px solid #27272a;border-radius:12px;">' +
+      '<div style="font-size:12px;text-transform:uppercase;letter-spacing:1px;color:#34d399;font-weight:700;margin-bottom:8px;">Weekly Training · ' +
+      weekRow.week +
+      '</div>' +
+      '<div style="font-size:14px;color:#f4f4f5;line-height:1.7;">' +
+      '<strong>Lifting:</strong> ' +
+      weekRow.liftingDays +
+      ' days · ' +
+      weekRow.totalSets +
+      ' sets · ' +
+      Math.round(weekRow.totalVolume).toLocaleString() +
+      ' lb volume<br>' +
+      '<strong>Running:</strong> ' +
+      weekRow.runningSessions +
+      ' sessions · ' +
+      Number(weekRow.totalMiles || 0).toFixed(2) +
+      ' miles<br>' +
+      '<strong>7-Day Avg Weight:</strong> ' +
+      (weekRow.avgWeight || '—') +
+      ' &nbsp;|&nbsp; <strong>Retatrutide:</strong> ' +
+      (weekRow.retaDose || stats.totals.currentRetaDose || '—') +
+      '</div></div>'
+    : '';
+
+  const htmlBody =
+    '<div style="font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;max-width:560px;margin:0 auto;background:#09090b;color:#fafafa;padding:24px;border-radius:16px;">' +
+    '<div style="font-size:12px;text-transform:uppercase;letter-spacing:1.2px;color:#fbbf24;font-weight:700;">☀️ LiftLog Sunday Morning Recap</div>' +
+    '<h1 style="margin:6px 0 4px;font-size:22px;color:#ffffff;">Weekly Nutrition &amp; Stats (' +
+    rangeLabel +
+    ')</h1>' +
+    '<p style="margin:0 0 18px;font-size:13px;color:#a1a1aa;">Master Workout &amp; Retatrutide Tracker</p>' +
+    '<table style="width:100%;border-collapse:separate;border-spacing:8px 0;margin:0 -8px;"><tr>' +
+    '<td style="background:#18181b;border:1px solid #27272a;border-radius:12px;padding:12px;width:50%;">' +
+    '<div style="font-size:11px;color:#a1a1aa;text-transform:uppercase;font-weight:700;">Avg Daily Calories</div>' +
+    '<div style="font-size:22px;font-weight:800;color:#ffffff;margin-top:4px;">' +
+    (loggedDays > 0 ? avgCal.toLocaleString() : '—') +
+    ' <span style="font-size:12px;color:#71717a;">/ ' +
+    DEFAULT_CALORIE_TARGET.toLocaleString() +
+    '</span></div></td>' +
+    '<td style="background:#18181b;border:1px solid #065f46;border-radius:12px;padding:12px;width:50%;">' +
+    '<div style="font-size:11px;color:#34d399;text-transform:uppercase;font-weight:700;">Avg Daily Protein</div>' +
+    '<div style="font-size:22px;font-weight:800;color:#34d399;margin-top:4px;">' +
+    (loggedDays > 0 ? avgPro + 'g' : '—') +
+    ' <span style="font-size:12px;color:#71717a;">/ ' +
+    DEFAULT_PROTEIN_TARGET +
+    'g</span></div></td>' +
+    '</tr></table>' +
+    '<div style="margin-top:10px;font-size:13px;color:#d4d4d8;">' +
+    'Days Logged: <strong>' +
+    loggedDays +
+    '/7</strong> &nbsp;·&nbsp; Protein Target Hit: <strong style="color:#34d399;">' +
+    proteinHitDays +
+    '/' +
+    (loggedDays || 7) +
+    '</strong> &nbsp;·&nbsp; Avg Macros: <strong>' +
+    avgCarb +
+    'g C / ' +
+    avgFat +
+    'g F</strong></div>' +
+    '<table style="width:100%;border-collapse:collapse;margin-top:16px;font-size:13px;">' +
+    '<thead><tr>' +
+    '<th style="text-align:left;padding:8px 10px;border-bottom:1px solid #3f3f46;color:#a1a1aa;font-size:11px;text-transform:uppercase;">Day</th>' +
+    '<th style="text-align:right;padding:8px 10px;border-bottom:1px solid #3f3f46;color:#a1a1aa;font-size:11px;text-transform:uppercase;">Calories</th>' +
+    '<th style="text-align:right;padding:8px 10px;border-bottom:1px solid #3f3f46;color:#a1a1aa;font-size:11px;text-transform:uppercase;">Protein</th>' +
+    '<th style="text-align:right;padding:8px 10px;border-bottom:1px solid #3f3f46;color:#a1a1aa;font-size:11px;text-transform:uppercase;">Carbs / Fat</th>' +
+    '</tr></thead><tbody>' +
+    dayRowsHtml +
+    '</tbody></table>' +
+    trainingHtml +
+    '<p style="margin:20px 0 0;font-size:12px;color:#71717a;">Open LiftLog → Stats tab anytime to inspect charts or copy your recap for Gemini.</p>' +
+    '</div>';
+
+  const subject = '☀️ LiftLog Sunday Recap (' + rangeLabel + '): ' + (loggedDays > 0 ? avgCal + ' kcal · ' + avgPro + 'g P' : 'Weekly Training Stats');
+  MailApp.sendEmail({
+    to: recipient,
+    subject: subject,
+    body:
+      'LiftLog Sunday Recap (' +
+      rangeLabel +
+      ')\nAvg Calories: ' +
+      avgCal +
+      ' kcal | Avg Protein: ' +
+      avgPro +
+      'g (' +
+      proteinHitDays +
+      '/' +
+      (loggedDays || 7) +
+      ' days hit)',
+    htmlBody: htmlBody,
+  });
+}
+
+/* ==================== Stats Readers ==================== */
+
+function readWeeklyStats_(ss, tz) {
+  const dash = ss.getSheetByName(DASHBOARD_SHEET_NAME);
+  const currentWeekTab = getWeeklyTabName_(new Date());
+
+  const totals = {
+    exercisesLogged: 0,
+    liftingDays: 0,
+    cardioSessions: 0,
+    currentRetaDose: '—',
+    proteinTarget: DEFAULT_PROTEIN_TARGET,
+  };
+  const weeks = [];
+  const prs = [];
+
+  if (dash) {
+    totals.exercisesLogged = Number(dash.getRange('B6').getValue()) || 0;
+    totals.liftingDays = Number(dash.getRange('E6').getValue()) || 0;
+    totals.cardioSessions = Number(dash.getRange('H6').getValue()) || 0;
+    const doseDisplay = String(dash.getRange('B8').getDisplayValue() || '').trim();
+    if (doseDisplay && doseDisplay.indexOf('#') !== 0 && doseDisplay.indexOf('Err') !== 0) {
+      totals.currentRetaDose = doseDisplay;
+    }
+
+    // Weekly Overview table: B12:J24
+    const weekRows = dash.getRange('B12:J24').getDisplayValues();
+    const weekRaw = dash.getRange('B12:J24').getValues();
+    for (let i = 0; i < weekRows.length; i++) {
+      const label = String(weekRows[i][0] || '').trim();
+      if (!label || label.toLowerCase() === 'total') continue;
+
+      const liftingDays = Number(weekRaw[i][3]) || 0;
+      const totalSets = Number(weekRaw[i][4]) || 0;
+      const totalVolume = Number(weekRaw[i][5]) || 0;
+      const runningSessions = Number(weekRaw[i][6]) || 0;
+      const totalMiles = Number(weekRaw[i][7]) || 0;
+      const retaDose = String(weekRows[i][1] || '').trim();
+      const avgWeight = String(weekRows[i][2] || '').trim();
+      const notes = String(weekRows[i][8] || '').trim();
+
+      // Keep active/past weeks + current week; skip empty future placeholder weeks
+      const hasActivity =
+        liftingDays > 0 ||
+        totalSets > 0 ||
+        runningSessions > 0 ||
+        label === currentWeekTab ||
+        (retaDose && retaDose.toLowerCase() !== 'pending');
+      if (!hasActivity) continue;
+
+      weeks.push({
+        week: label,
+        retaDose: retaDose,
+        avgWeight: avgWeight,
+        liftingDays: liftingDays,
+        totalSets: totalSets,
+        totalVolume: totalVolume,
+        runningSessions: runningSessions,
+        totalMiles: totalMiles,
+        notes: notes === '0' ? '' : notes,
+      });
+    }
+
+    // PR table: B38:G51
+    const prRows = dash.getRange('B38:G51').getDisplayValues();
+    for (let p = 0; p < prRows.length; p++) {
+      const ex = String(prRows[p][0] || '').trim();
+      if (!ex) continue;
+      prs.push({
+        exercise: ex,
+        muscleGroup: String(prRows[p][1] || 'Other').trim(),
+        bestWeight: String(prRows[p][2] || '').trim(),
+        setsReps: String(prRows[p][3] || '').trim(),
+        dateAchieved: String(prRows[p][4] || '').trim(),
+      });
+    }
+  }
+
+  // Daily Nutrition aggregation (last 21 days) from Nutrition_Log
+  const dailyNutrition = readDailyNutrition_(ss, tz, 21);
+
+  return {
+    generatedAt: new Date().toISOString(),
+    currentWeekTab: currentWeekTab,
+    totals: totals,
+    weeks: weeks,
+    prs: prs,
+    dailyNutrition: dailyNutrition,
+  };
+}
+
+function readDailyNutrition_(ss, tz, maxDays) {
+  const sheet = ss.getSheetByName(NUTRITION_SHEET_NAME);
+  if (!sheet || sheet.getLastRow() < 2) return [];
+
+  const rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, 8).getValues();
+  const byDate = {};
+
+  for (let i = 0; i < rows.length; i++) {
+    const rawDate = rows[i][0];
+    let iso = '';
+    if (rawDate instanceof Date && !isNaN(rawDate.getTime())) {
+      iso = Utilities.formatDate(rawDate, tz, 'yyyy-MM-dd');
+    } else {
+      iso = String(rawDate || '').trim();
+    }
+    if (!iso) continue;
+
+    if (!byDate[iso]) {
+      byDate[iso] = { date: iso, calories: 0, protein: 0, carbs: 0, fat: 0, meals: 0 };
+    }
+    byDate[iso].calories += Number(rows[i][4]) || 0;
+    byDate[iso].protein += Number(rows[i][5]) || 0;
+    byDate[iso].carbs += Number(rows[i][6]) || 0;
+    byDate[iso].fat += Number(rows[i][7]) || 0;
+    byDate[iso].meals += 1;
+  }
+
+  return Object.keys(byDate)
+    .sort()
+    .slice(-maxDays)
+    .map(function (k) {
+      const d = byDate[k];
+      return {
+        date: d.date,
+        calories: Math.round(d.calories),
+        protein: Math.round(d.protein),
+        carbs: Math.round(d.carbs),
+        fat: Math.round(d.fat),
+        meals: d.meals,
+      };
+    });
+}
+
+/* ==================== Queue & Exercise Helpers ==================== */
 
 function readActiveQueue_(ss, tz) {
   const sheet = ss.getSheetByName(QUEUE_SHEET_NAME);
@@ -154,7 +534,6 @@ function readActiveQueue_(ss, tz) {
 function readAllExercises_(ss, queue) {
   const set = {};
 
-  // Include Lift History Col A
   const historySheet = ss.getSheetByName(LIFT_HISTORY_SHEET_NAME);
   if (historySheet && historySheet.getLastRow() >= 2) {
     const histVals = historySheet.getRange(2, 1, historySheet.getLastRow() - 1, 1).getValues();
@@ -166,7 +545,6 @@ function readAllExercises_(ss, queue) {
     }
   }
 
-  // Also scan Col D of every "Wk of ..." sheet so brand-new exercises appear immediately
   const sheets = ss.getSheets();
   for (let s = 0; s < sheets.length; s++) {
     const sh = sheets[s];
@@ -184,7 +562,6 @@ function readAllExercises_(ss, queue) {
     }
   }
 
-  // Include queued exercises
   for (let q = 0; q < queue.length; q++) {
     if (queue[q].exercise) set[queue[q].exercise] = true;
   }
@@ -220,7 +597,6 @@ function findOrInsertNextLiftRow_(weekSheet) {
     }
   }
 
-  // All lifting rows before Total are full -> insert one row right above Total
   weekSheet.insertRowBefore(totalRow);
   return totalRow;
 }
