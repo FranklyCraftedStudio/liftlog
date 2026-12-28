@@ -24,6 +24,7 @@ const LIFT_HISTORY_SHEET_NAME = 'Lift History';
 const DASHBOARD_SHEET_NAME = 'Dashboard & PRs';
 const NUTRITION_SHEET_NAME = 'Nutrition_Log';
 const ACTIVITY_SHEET_NAME = 'Activity_Log';
+const SAVED_LIBRARY_SHEET_NAME = 'Saved_Library';
 const DEFAULT_CALORIE_TARGET = 2200;
 const DEFAULT_PROTEIN_TARGET = 150;
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -35,7 +36,14 @@ function doGet() {
     const queue = readActiveQueue_(ss, tz);
     const exercises = readAllExercises_(ss, queue);
     const stats = readWeeklyStats_(ss, tz);
-    return jsonResponse_({ queue: queue, exercises: exercises, stats: stats });
+    const library = readSavedLibrary_(ss);
+    return jsonResponse_({
+      queue: queue,
+      exercises: exercises,
+      stats: stats,
+      savedMeals: library.savedMeals,
+      customBarcodes: library.customBarcodes,
+    });
   } catch (err) {
     return jsonResponse_({
       ok: false,
@@ -59,6 +67,12 @@ function doPost(e) {
     if (payloadType === 'nutrition') {
       return handleNutritionPost_(payload);
     }
+    if (payloadType === 'update_nutrition') {
+      return handleNutritionUpdate_(payload);
+    }
+    if (payloadType === 'delete_nutrition') {
+      return handleNutritionDelete_(payload);
+    }
     if (payloadType === 'weight') {
       return handleWeightPost_(payload);
     }
@@ -67,6 +81,12 @@ function doPost(e) {
     }
     if (payloadType === 'activity') {
       return handleActivityPost_(payload);
+    }
+    if (payloadType === 'delete_activity') {
+      return handleActivityDelete_(payload);
+    }
+    if (payloadType === 'sync_library') {
+      return handleSyncLibraryPost_(payload);
     }
 
     const exercise = String(payload.exercise || '').trim();
@@ -681,6 +701,7 @@ function handleNutritionPost_(payload) {
       'Portion',
       'Source',
       'Notes',
+      'Entry ID',
     ];
     sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
     sheet
@@ -696,9 +717,10 @@ function handleNutritionPost_(payload) {
   const dateObj = parseIsoDateLocal_(dateStr);
   const timeStr =
     String(payload.time || '').trim() || Utilities.formatDate(new Date(), tz, 'h:mm a');
+  const entryId = String(payload.entryId || '').trim();
 
   const nextRow = Math.max(2, sheet.getLastRow() + 1);
-  sheet.getRange(nextRow, 1, 1, 11).setValues([
+  sheet.getRange(nextRow, 1, 1, 12).setValues([
     [
       dateObj,
       timeStr,
@@ -711,12 +733,141 @@ function handleNutritionPost_(payload) {
       String(payload.servingLabel || '1 serving').trim(),
       String(payload.source || 'manual').trim(),
       String(payload.notes || '').trim(),
+      entryId,
     ],
   ]);
   sheet.getRange(nextRow, 1).setNumberFormat('yyyy-mm-dd');
 
   SpreadsheetApp.flush();
   return jsonResponse_({ ok: true, tab: NUTRITION_SHEET_NAME, row: nextRow });
+}
+
+function findNutritionRow_(sheet, tz, opts) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return -1;
+
+  const numCols = Math.max(12, sheet.getLastColumn());
+  const rows = sheet.getRange(2, 1, lastRow - 1, numCols).getValues();
+  const entryId = String(opts.entryId || '').trim();
+
+  if (entryId) {
+    for (let i = rows.length - 1; i >= 0; i--) {
+      if (String(rows[i][11] || '').trim() === entryId) {
+        return i + 2;
+      }
+    }
+  }
+
+  const targetDate = String(opts.date || '').trim();
+  const targetName = String(opts.name || '').trim().toLowerCase();
+  const targetCal = Number(opts.calories);
+
+  const hintRow = Number(opts.row);
+  if (hintRow >= 2 && hintRow <= lastRow) {
+    const r = rows[hintRow - 2];
+    const rowIso =
+      r[0] instanceof Date && !isNaN(r[0].getTime())
+        ? Utilities.formatDate(r[0], tz, 'yyyy-MM-dd')
+        : String(r[0] || '').trim();
+    if (
+      (!targetDate || rowIso === targetDate) &&
+      (!targetName || String(r[3] || '').trim().toLowerCase() === targetName)
+    ) {
+      return hintRow;
+    }
+  }
+
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const r = rows[i];
+    const rowIso =
+      r[0] instanceof Date && !isNaN(r[0].getTime())
+        ? Utilities.formatDate(r[0], tz, 'yyyy-MM-dd')
+        : String(r[0] || '').trim();
+    const rowName = String(r[3] || '').trim().toLowerCase();
+    const rowCal = Math.round(Number(r[4]) || 0);
+    if (
+      rowIso === targetDate &&
+      rowName === targetName &&
+      (isNaN(targetCal) || rowCal === Math.round(targetCal))
+    ) {
+      return i + 2;
+    }
+  }
+
+  return -1;
+}
+
+function handleNutritionUpdate_(payload) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const tz = ss.getSpreadsheetTimeZone();
+  const sheet = ss.getSheetByName(NUTRITION_SHEET_NAME);
+  const meal = payload.meal || {};
+  if (!sheet) {
+    return handleNutritionPost_(meal);
+  }
+
+  const matchedRow = findNutritionRow_(sheet, tz, {
+    entryId: payload.entryId || meal.entryId,
+    row: payload.row,
+    date: payload.previousDate || meal.date,
+    name: payload.previousName || meal.name,
+    calories:
+      payload.previousCalories !== undefined ? payload.previousCalories : meal.calories,
+  });
+
+  if (matchedRow === -1) {
+    return handleNutritionPost_(meal);
+  }
+
+  const dateStr =
+    String(meal.date || '').trim() || Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+  const dateObj = parseIsoDateLocal_(dateStr);
+  const timeStr =
+    String(meal.time || '').trim() || Utilities.formatDate(new Date(), tz, 'h:mm a');
+  const entryId = String(payload.entryId || meal.entryId || '').trim();
+
+  sheet.getRange(matchedRow, 1, 1, 12).setValues([
+    [
+      dateObj,
+      timeStr,
+      String(meal.meal || 'Snack').trim(),
+      String(meal.name || 'Meal').trim(),
+      Number(meal.calories) || 0,
+      Number(meal.protein) || 0,
+      Number(meal.carbs) || 0,
+      Number(meal.fat) || 0,
+      String(meal.servingLabel || '1 serving').trim(),
+      String(meal.source || 'manual').trim(),
+      String(meal.notes || '').trim(),
+      entryId,
+    ],
+  ]);
+  sheet.getRange(matchedRow, 1).setNumberFormat('yyyy-mm-dd');
+  SpreadsheetApp.flush();
+  return jsonResponse_({ ok: true, tab: NUTRITION_SHEET_NAME, row: matchedRow });
+}
+
+function handleNutritionDelete_(payload) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const tz = ss.getSpreadsheetTimeZone();
+  const sheet = ss.getSheetByName(NUTRITION_SHEET_NAME);
+  if (!sheet) {
+    return jsonResponse_({ ok: true, tab: NUTRITION_SHEET_NAME, row: 0 });
+  }
+
+  const matchedRow = findNutritionRow_(sheet, tz, {
+    entryId: payload.entryId,
+    row: payload.row,
+    date: payload.date,
+    name: payload.name,
+    calories: payload.calories,
+  });
+
+  if (matchedRow >= 2) {
+    sheet.deleteRow(matchedRow);
+    SpreadsheetApp.flush();
+  }
+  return jsonResponse_({ ok: true, tab: NUTRITION_SHEET_NAME, row: matchedRow });
 }
 
 /* ==================== Weight & Activity_Log Handlers ==================== */
@@ -798,6 +949,7 @@ function getOrCreateActivitySheet_(ss) {
       'CountInBudget',
       'Source',
       'Notes',
+      'Entry ID',
     ];
     sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
     sheet
@@ -865,15 +1017,72 @@ function handleActivityPost_(payload) {
   const countInBudget = payload.countInBudget !== false;
   const source = String(payload.source || 'manual').trim();
   const notes = String(payload.notes || '').trim();
+  const entryId = String(payload.entryId || '').trim();
 
   const nextRow = Math.max(2, sheet.getLastRow() + 1);
   sheet
-    .getRange(nextRow, 1, 1, 9)
-    .setValues([[dateObj, 'workout', activity, duration, '', burn, countInBudget, source, notes]]);
+    .getRange(nextRow, 1, 1, 10)
+    .setValues([
+      [dateObj, 'workout', activity, duration, '', burn, countInBudget, source, notes, entryId],
+    ]);
   sheet.getRange(nextRow, 1).setNumberFormat('yyyy-mm-dd');
 
   SpreadsheetApp.flush();
   return jsonResponse_({ ok: true, tab: ACTIVITY_SHEET_NAME, row: nextRow });
+}
+
+function handleActivityDelete_(payload) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const tz = ss.getSpreadsheetTimeZone();
+  const sheet = ss.getSheetByName(ACTIVITY_SHEET_NAME);
+  if (!sheet || sheet.getLastRow() < 2) {
+    return jsonResponse_({ ok: true, tab: ACTIVITY_SHEET_NAME, row: 0 });
+  }
+
+  const lastRow = sheet.getLastRow();
+  const numCols = Math.max(10, sheet.getLastColumn());
+  const rows = sheet.getRange(2, 1, lastRow - 1, numCols).getValues();
+  const entryId = String(payload.entryId || '').trim();
+  const targetDate = String(payload.date || '').trim();
+  const targetAct = String(payload.activity || '').trim().toLowerCase();
+  const targetDur = Math.round(Number(payload.durationMinutes) || 0);
+  const targetBurn = Math.round(Number(payload.caloriesBurned) || 0);
+
+  let matchedRow = -1;
+  if (entryId) {
+    for (let i = rows.length - 1; i >= 0; i--) {
+      if (String(rows[i][9] || '').trim() === entryId) {
+        matchedRow = i + 2;
+        break;
+      }
+    }
+  }
+
+  if (matchedRow === -1) {
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const r = rows[i];
+      const rowIso =
+        r[0] instanceof Date && !isNaN(r[0].getTime())
+          ? Utilities.formatDate(r[0], tz, 'yyyy-MM-dd')
+          : String(r[0] || '').trim();
+      if (
+        rowIso === targetDate &&
+        String(r[1] || '').toLowerCase() === 'workout' &&
+        String(r[2] || '').trim().toLowerCase() === targetAct &&
+        Math.round(Number(r[3]) || 0) === targetDur &&
+        Math.round(Number(r[5]) || 0) === targetBurn
+      ) {
+        matchedRow = i + 2;
+        break;
+      }
+    }
+  }
+
+  if (matchedRow >= 2) {
+    sheet.deleteRow(matchedRow);
+    SpreadsheetApp.flush();
+  }
+  return jsonResponse_({ ok: true, tab: ACTIVITY_SHEET_NAME, row: matchedRow });
 }
 
 function readLatestWeight_(ss, tz) {
@@ -909,7 +1118,8 @@ function readTodayActivity_(ss, tz) {
   }
 
   const todayIso = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
-  const rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, 8).getValues();
+  const numCols = Math.max(10, sheet.getLastColumn());
+  const rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, numCols).getValues();
   let todaySteps = null;
   const todayActivities = [];
 
@@ -933,6 +1143,8 @@ function readTodayActivity_(ss, tz) {
       const countInBudget =
         countVal === true || String(countVal || '').toLowerCase() === 'true';
       todayActivities.push({
+        entryId: String(rows[i][9] || '').trim() || undefined,
+        row: i + 2,
         date: iso,
         activity: String(rows[i][2] || 'Workout').trim(),
         durationMinutes: Math.round(Number(rows[i][3]) || 0),
@@ -944,4 +1156,95 @@ function readTodayActivity_(ss, tz) {
   }
 
   return { todaySteps: todaySteps, todayActivities: todayActivities };
+}
+
+/* ==================== Saved Meals & Custom Barcodes Cloud Sync ==================== */
+
+function getOrCreateSavedLibrarySheet_(ss) {
+  let sheet = ss.getSheetByName(SAVED_LIBRARY_SHEET_NAME);
+  if (!sheet) {
+    sheet = ss.insertSheet(SAVED_LIBRARY_SHEET_NAME);
+    const headers = ['Kind', 'Key', 'Name', 'UpdatedAt', 'JsonPayload'];
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+    sheet
+      .getRange(1, 1, 1, headers.length)
+      .setFontWeight('bold')
+      .setBackground('#3c5e8f')
+      .setFontColor('#ffffff');
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+function readSavedLibrary_(ss) {
+  const sheet = ss.getSheetByName(SAVED_LIBRARY_SHEET_NAME);
+  if (!sheet || sheet.getLastRow() < 2) {
+    return { savedMeals: [], customBarcodes: {} };
+  }
+
+  const rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, 5).getValues();
+  const savedMeals = [];
+  const customBarcodes = {};
+
+  for (let i = 0; i < rows.length; i++) {
+    const kind = String(rows[i][0] || '').trim();
+    const key = String(rows[i][1] || '').trim();
+    const rawJson = String(rows[i][4] || '').trim();
+    if (!rawJson) continue;
+    try {
+      const parsed = JSON.parse(rawJson);
+      if (kind === 'meal' && parsed && parsed.name) {
+        savedMeals.push(parsed);
+      } else if (kind === 'barcode' && key && parsed && parsed.barcode) {
+        customBarcodes[key] = parsed;
+      }
+    } catch (e) {
+      // Ignore malformed rows
+    }
+  }
+
+  return { savedMeals: savedMeals, customBarcodes: customBarcodes };
+}
+
+function handleSyncLibraryPost_(payload) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = getOrCreateSavedLibrarySheet_(ss);
+  const meals = Array.isArray(payload.savedMeals) ? payload.savedMeals : [];
+  const barcodesObj =
+    payload.customBarcodes && typeof payload.customBarcodes === 'object'
+      ? payload.customBarcodes
+      : {};
+
+  const nowIso = new Date().toISOString();
+  const outRows = [];
+
+  for (let i = 0; i < meals.length; i++) {
+    const m = meals[i];
+    if (!m || !m.name) continue;
+    outRows.push([
+      'meal',
+      String(m.id || m.name),
+      String(m.name),
+      String(m.lastUsedAt || m.createdAt || nowIso),
+      JSON.stringify(m),
+    ]);
+  }
+
+  const codes = Object.keys(barcodesObj);
+  for (let c = 0; c < codes.length; c++) {
+    const code = codes[c];
+    const prod = barcodesObj[code];
+    if (!prod || !prod.barcode) continue;
+    outRows.push(['barcode', String(code), String(prod.name || code), nowIso, JSON.stringify(prod)]);
+  }
+
+  if (sheet.getLastRow() >= 2) {
+    sheet.getRange(2, 1, sheet.getLastRow() - 1, 5).clearContent();
+  }
+  if (outRows.length > 0) {
+    sheet.getRange(2, 1, outRows.length, 5).setValues(outRows);
+  }
+
+  SpreadsheetApp.flush();
+  return jsonResponse_({ ok: true, tab: SAVED_LIBRARY_SHEET_NAME, row: outRows.length });
 }

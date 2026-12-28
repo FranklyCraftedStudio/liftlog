@@ -1,7 +1,11 @@
 import type { AiNutritionEstimate, BarcodeProduct } from '../types';
 import { loadCustomBarcodes } from '../utils/storage';
 
-const GEMINI_MODEL = 'gemini-2.5-flash';
+const GEMINI_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.5-flash',
+  'gemini-2.5-flash',
+] as const;
 
 function toNum(val: unknown): number {
   const n = Number(val);
@@ -288,69 +292,88 @@ async function callGeminiNutrition(
     throw new Error('Add your free Gemini API key in Settings to use AI photo & meal scanning.');
   }
 
-  const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 25000);
+  let lastError: Error | null = null;
 
-  try {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(
-      key
-    )}`;
+  for (let i = 0; i < GEMINI_MODELS.length; i++) {
+    const modelName = GEMINI_MODELS[i];
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 25000);
 
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts }],
-        generationConfig: {
-          temperature: 0.2,
-          responseMimeType: 'application/json',
-          responseSchema: NUTRITION_SCHEMA,
-        },
-      }),
-      signal: controller.signal,
-    });
+    try {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(
+        key
+      )}`;
 
-    if (!res.ok) {
-      let detail = `Gemini API error (HTTP ${res.status})`;
-      try {
-        const errJson = (await res.json()) as { error?: { message?: string } };
-        if (errJson.error?.message) {
-          detail = errJson.error.message;
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts }],
+          generationConfig: {
+            temperature: 0.2,
+            responseMimeType: 'application/json',
+            responseSchema: NUTRITION_SCHEMA,
+          },
+        }),
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        let detail = `Gemini API error (HTTP ${res.status})`;
+        try {
+          const errJson = (await res.json()) as { error?: { message?: string } };
+          if (errJson.error?.message) {
+            detail = errJson.error.message;
+          }
+        } catch {
+          // Ignore parse error
         }
-      } catch {
-        // Ignore parse error
+
+        const isModelUnavailable =
+          res.status === 404 ||
+          /no longer available|not found|not supported for generateContent/i.test(detail);
+
+        if (isModelUnavailable && i < GEMINI_MODELS.length - 1) {
+          lastError = new Error(detail);
+          continue;
+        }
+
+        throw new Error(detail);
       }
-      throw new Error(detail);
+
+      const data = (await res.json()) as {
+        candidates?: Array<{
+          content?: { parts?: Array<{ text?: string }> };
+        }>;
+      };
+
+      const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!rawText) {
+        throw new Error(
+          'Gemini returned an empty response. Try again with a clearer description or photo.'
+        );
+      }
+
+      const parsed = JSON.parse(rawText) as Partial<AiNutritionEstimate>;
+      return {
+        name: String(parsed.name || 'Estimated Meal').trim(),
+        calories: Math.round(toNum(parsed.calories)),
+        protein: Math.round(toNum(parsed.protein)),
+        carbs: Math.round(toNum(parsed.carbs)),
+        fat: Math.round(toNum(parsed.fat)),
+        servingLabel: String(parsed.servingLabel || '1 serving').trim(),
+        confidence:
+          parsed.confidence === 'high' || parsed.confidence === 'low'
+            ? parsed.confidence
+            : 'medium',
+        notes: String(parsed.notes || '').trim(),
+      };
+    } finally {
+      window.clearTimeout(timeout);
     }
-
-    const data = (await res.json()) as {
-      candidates?: Array<{
-        content?: { parts?: Array<{ text?: string }> };
-      }>;
-    };
-
-    const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!rawText) {
-      throw new Error('Gemini returned an empty response. Try again with a clearer description or photo.');
-    }
-
-    const parsed = JSON.parse(rawText) as Partial<AiNutritionEstimate>;
-    return {
-      name: String(parsed.name || 'Estimated Meal').trim(),
-      calories: Math.round(toNum(parsed.calories)),
-      protein: Math.round(toNum(parsed.protein)),
-      carbs: Math.round(toNum(parsed.carbs)),
-      fat: Math.round(toNum(parsed.fat)),
-      servingLabel: String(parsed.servingLabel || '1 serving').trim(),
-      confidence:
-        parsed.confidence === 'high' || parsed.confidence === 'low'
-          ? parsed.confidence
-          : 'medium',
-      notes: String(parsed.notes || '').trim(),
-    };
-  } finally {
-    window.clearTimeout(timeout);
   }
+
+  throw lastError ?? new Error('Could not reach Gemini API.');
 }
 
 export async function estimateNutritionFromText(

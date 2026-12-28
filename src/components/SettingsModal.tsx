@@ -1,13 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Bell,
   Check,
+  Download,
   Eye,
   EyeOff,
   Flame,
   KeyRound,
   Link2,
   Smartphone,
+  Upload,
   Volume2,
   X,
 } from 'lucide-react';
@@ -20,8 +22,12 @@ interface SettingsModalProps {
   settings: AppSettings;
   pendingCount: number;
   lastSyncAt: string | null;
+  savedMealsCount: number;
+  customBarcodesCount: number;
   onClose: () => void;
   onSave: (next: AppSettings) => void;
+  onExportBackup: () => void;
+  onImportBackup: (file: File) => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -29,9 +35,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   pendingCount,
   lastSyncAt,
+  savedMealsCount,
+  customBarcodesCount,
   onClose,
   onSave,
+  onExportBackup,
+  onImportBackup,
 }) => {
+  const importInputRef = useRef<HTMLInputElement | null>(null);
   const [apiUrl, setApiUrl] = useState(settings.apiUrl);
   const [geminiApiKey, setGeminiApiKey] = useState(settings.geminiApiKey);
   const [showGeminiKey, setShowGeminiKey] = useState(false);
@@ -352,6 +363,54 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <Bell className="h-3.5 w-3.5 text-emerald-400" />
               <span>Test Timer Chime &amp; Vibration</span>
             </button>
+          </div>
+
+          {/* Saved Meals & Custom Barcodes Backup / Restore */}
+          <div className="space-y-2.5 rounded-xl border border-zinc-800/90 bg-zinc-950/70 p-3.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                Quick Meals &amp; Barcode Memory
+              </span>
+              <span className="text-[11px] font-bold tabular-nums text-emerald-300">
+                {savedMealsCount} meals · {customBarcodesCount} codes
+              </span>
+            </div>
+            <p className="text-xs leading-relaxed text-zinc-500">
+              {isMock
+                ? 'Export a JSON backup to transfer your Quick Meals and custom barcodes across devices.'
+                : 'Auto-synced with Google Sheets (Saved_Library tab) — or export/import a local JSON backup anytime.'}
+            </p>
+            <input
+              ref={importInputRef}
+              type="file"
+              accept="application/json,.json"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) {
+                  onImportBackup(file);
+                }
+                e.target.value = '';
+              }}
+            />
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={onExportBackup}
+                className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-800 text-xs font-bold text-zinc-100 transition hover:bg-zinc-700 active:scale-95"
+              >
+                <Download className="h-3.5 w-3.5 text-emerald-400" />
+                <span>Export JSON</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => importInputRef.current?.click()}
+                className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-800 text-xs font-bold text-zinc-100 transition hover:bg-zinc-700 active:scale-95"
+              >
+                <Upload className="h-3.5 w-3.5 text-sky-400" />
+                <span>Import JSON</span>
+              </button>
+            </div>
           </div>
 
           {/* Sync Status Info */}

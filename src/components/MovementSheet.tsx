@@ -20,6 +20,7 @@ import { NumberStepper } from './NumberStepper';
 interface MovementSheetProps {
   open: boolean;
   initialSection: 'steps' | 'workout';
+  targetDate?: string;
   currentWeightLb: number;
   todaySteps: number;
   todayActivities: ActivityBurnEntry[];
@@ -36,6 +37,7 @@ const DURATION_PRESETS = [20, 30, 45, 60, 75] as const;
 export const MovementSheet: React.FC<MovementSheetProps> = ({
   open,
   initialSection,
+  targetDate,
   currentWeightLb,
   todaySteps,
   todayActivities,
@@ -90,7 +92,7 @@ export const MovementSheet: React.FC<MovementSheetProps> = ({
     e.preventDefault();
     const payload: ActivityBurnPayload = {
       type: 'activity',
-      date: getTodayISO(),
+      date: targetDate || getTodayISO(),
       activity,
       durationMinutes: Math.max(1, Math.round(durationMinutes)),
       intensity,

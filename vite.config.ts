@@ -5,6 +5,17 @@ import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
   base: './',
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'react-vendor': ['react', 'react-dom'],
+          icons: ['lucide-react'],
+          'barcode-scanner': ['html5-qrcode'],
+        },
+      },
+    },
+  },
   plugins: [
     react(),
     tailwindcss(),

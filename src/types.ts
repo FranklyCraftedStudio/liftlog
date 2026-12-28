@@ -14,6 +14,8 @@ export interface QueueApiResponse {
   queue: QueueItem[];
   exercises: string[];
   stats?: WeeklyStatsData;
+  savedMeals?: SavedMeal[];
+  customBarcodes?: Record<string, BarcodeProduct>;
 }
 
 export interface WeeklySummaryRow {
@@ -61,6 +63,8 @@ export interface WeeklyStatsData {
   latestWeight?: { date: string; weight: number } | null;
   todaySteps?: { date: string; steps: number; caloriesBurned: number } | null;
   todayActivities?: Array<{
+    entryId?: string;
+    row?: number;
     date: string;
     activity: string;
     durationMinutes: number;
@@ -132,6 +136,7 @@ export interface SavedMeal {
 
 export interface NutritionLogPayload {
   type: 'nutrition';
+  entryId?: string;
   date: string;
   time: string;
   meal: MealCategory;
@@ -209,6 +214,7 @@ export type ActivityIntensity = 'Light' | 'Moderate' | 'Vigorous';
 
 export interface ActivityBurnPayload {
   type: 'activity';
+  entryId?: string;
   date: string;
   activity: ActivityBurnKind;
   durationMinutes: number;
@@ -225,6 +231,70 @@ export interface ActivityBurnEntry {
   loggedAt: string;
   payload: ActivityBurnPayload;
   status: SyncStatus;
+  row?: number;
+  lastError?: string;
+}
+
+export interface NutritionUpdatePayload {
+  type: 'update_nutrition';
+  entryId: string;
+  row?: number;
+  previousDate?: string;
+  previousName?: string;
+  previousCalories?: number;
+  meal: NutritionLogPayload;
+}
+
+export interface NutritionDeletePayload {
+  type: 'delete_nutrition';
+  entryId: string;
+  row?: number;
+  date: string;
+  name: string;
+  calories: number;
+  time?: string;
+}
+
+export interface ActivityDeletePayload {
+  type: 'delete_activity';
+  entryId: string;
+  row?: number;
+  date: string;
+  activity: string;
+  durationMinutes: number;
+  caloriesBurned: number;
+}
+
+export interface SyncLibraryPayload {
+  type: 'sync_library';
+  savedMeals: SavedMeal[];
+  customBarcodes: Record<string, BarcodeProduct>;
+}
+
+export type MiscSyncPayload =
+  | WeightLogPayload
+  | StepsLogPayload
+  | ActivityBurnPayload
+  | NutritionUpdatePayload
+  | NutritionDeletePayload
+  | ActivityDeletePayload
+  | SyncLibraryPayload;
+
+export interface OfflineMiscEntry {
+  id: string;
+  localId?: string;
+  queuedAt: string;
+  payload: MiscSyncPayload;
+}
+
+export interface LiftLogBackupData {
+  version: 1;
+  exportedAt: string;
+  savedMeals: SavedMeal[];
+  customBarcodes: Record<string, BarcodeProduct>;
+  calorieTarget?: number;
+  proteinTarget?: number;
+  defaultRestSeconds?: number;
 }
 
 export interface BarcodeProduct {

@@ -1,12 +1,17 @@
 import { createMockQueue, createMockStats, getTodayISO, MOCK_EXERCISES } from '../config';
 import type {
   ActivityBurnPayload,
+  ActivityDeletePayload,
   LogSetPayload,
   LogSetResponse,
+  MiscSyncPayload,
+  NutritionDeletePayload,
   NutritionLogPayload,
+  NutritionUpdatePayload,
   QueueApiResponse,
   QueueItem,
   StepsLogPayload,
+  SyncLibraryPayload,
   WeightLogPayload,
 } from '../types';
 
@@ -78,6 +83,11 @@ export async function fetchQueueAndExercises(apiUrl: string): Promise<QueueApiRe
       queue,
       exercises: Array.from(mergedSet),
       stats: data.stats && typeof data.stats === 'object' ? data.stats : undefined,
+      savedMeals: Array.isArray(data.savedMeals) ? data.savedMeals : undefined,
+      customBarcodes:
+        data.customBarcodes && typeof data.customBarcodes === 'object'
+          ? data.customBarcodes
+          : undefined,
     };
   } finally {
     window.clearTimeout(timeout);
@@ -157,4 +167,54 @@ export function postActivityBurn(
   payload: ActivityBurnPayload
 ): Promise<LogSetResponse> {
   return postAppsScriptJson(apiUrl, payload, 'logging workout burn');
+}
+
+export function postNutritionUpdate(
+  apiUrl: string,
+  payload: NutritionUpdatePayload
+): Promise<LogSetResponse> {
+  return postAppsScriptJson(apiUrl, payload, 'updating meal');
+}
+
+export function postNutritionDelete(
+  apiUrl: string,
+  payload: NutritionDeletePayload
+): Promise<LogSetResponse> {
+  return postAppsScriptJson(apiUrl, payload, 'deleting meal');
+}
+
+export function postActivityDelete(
+  apiUrl: string,
+  payload: ActivityDeletePayload
+): Promise<LogSetResponse> {
+  return postAppsScriptJson(apiUrl, payload, 'deleting workout burn');
+}
+
+export function postSyncLibrary(
+  apiUrl: string,
+  payload: SyncLibraryPayload
+): Promise<LogSetResponse> {
+  return postAppsScriptJson(apiUrl, payload, 'syncing saved meals and barcodes');
+}
+
+export function postMiscSyncPayload(
+  apiUrl: string,
+  payload: MiscSyncPayload
+): Promise<LogSetResponse> {
+  switch (payload.type) {
+    case 'weight':
+      return postWeightLog(apiUrl, payload);
+    case 'steps':
+      return postStepsLog(apiUrl, payload);
+    case 'activity':
+      return postActivityBurn(apiUrl, payload);
+    case 'update_nutrition':
+      return postNutritionUpdate(apiUrl, payload);
+    case 'delete_nutrition':
+      return postNutritionDelete(apiUrl, payload);
+    case 'delete_activity':
+      return postActivityDelete(apiUrl, payload);
+    case 'sync_library':
+      return postSyncLibrary(apiUrl, payload);
+  }
 }

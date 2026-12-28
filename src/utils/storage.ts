@@ -4,6 +4,7 @@ import type {
   AppSettings,
   BarcodeProduct,
   NutritionLogEntry,
+  OfflineMiscEntry,
   OfflineNutritionEntry,
   OfflineQueueEntry,
   QueueItem,
@@ -132,6 +133,26 @@ export function saveCustomBarcodeProduct(product: BarcodeProduct): void {
   const existing = loadCustomBarcodes();
   existing[product.barcode] = product;
   writeJSON(STORAGE_KEYS.customBarcodes, existing);
+}
+
+export function saveAllCustomBarcodes(map: Record<string, BarcodeProduct>): void {
+  writeJSON(STORAGE_KEYS.customBarcodes, map);
+}
+
+export function loadOfflineMisc(): OfflineMiscEntry[] {
+  return readJSON<OfflineMiscEntry[]>(STORAGE_KEYS.offlineMisc, []);
+}
+
+export function saveOfflineMisc(entries: OfflineMiscEntry[]): void {
+  writeJSON(STORAGE_KEYS.offlineMisc, entries);
+}
+
+export function loadDeletedActivityKeys(): string[] {
+  return readJSON<string[]>(STORAGE_KEYS.deletedActivities, []);
+}
+
+export function saveDeletedActivityKeys(keys: string[]): void {
+  writeJSON(STORAGE_KEYS.deletedActivities, keys.slice(-200));
 }
 
 export function loadCachedStats(): WeeklyStatsData | null {

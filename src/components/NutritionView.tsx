@@ -3,8 +3,11 @@ import {
   Barcode,
   Bookmark,
   BookmarkCheck,
+  Calendar,
   Camera,
   Check,
+  ChevronLeft,
+  ChevronRight,
   CloudUpload,
   Dumbbell,
   Flame,
@@ -20,6 +23,7 @@ import {
 import { getTodayISO } from '../config';
 import type {
   ActivityBurnEntry,
+  DailyNutritionStat,
   NutritionLogEntry,
   NutritionSource,
   SavedMeal,
@@ -32,6 +36,8 @@ import { NumberStepper } from './NumberStepper';
 interface NutritionViewProps {
   entries: NutritionLogEntry[];
   savedMeals: SavedMeal[];
+  selectedDate: string;
+  sheetDaySummary?: DailyNutritionStat | null;
   calorieTarget: number;
   proteinTarget: number;
   pendingCount: number;
@@ -42,12 +48,14 @@ interface NutritionViewProps {
   stepCaloriesBurned: number;
   todayActivities: ActivityBurnEntry[];
   hapticsEnabled: boolean;
+  onSelectDate: (iso: string) => void;
   onOpenAddMeal: (mode: AddMealInitialMode) => void;
+  onEditEntry: (entry: NutritionLogEntry) => void;
   onOpenMovement: (section: 'steps' | 'workout') => void;
   onLogWeight: (weight: number, notes: string) => void;
   onRetryOffline: () => void;
   onDeleteEntry: (localId: string) => void;
-  onQuickLogSavedMeal: (saved: SavedMeal) => void;
+  onQuickLogSavedMeal: (saved: SavedMeal, multiplier?: number) => void;
   onSaveMeal: (mealData: Omit<SavedMeal, 'id' | 'createdAt' | 'useCount'>) => void;
   onDeleteSavedMeal: (id: string) => void;
 }
@@ -60,9 +68,39 @@ const SOURCE_LABELS: Record<NutritionSource, string> = {
   saved: 'Quick Meal',
 };
 
+const QUICK_MULTIPLIERS = [0.5, 1, 1.5, 2] as const;
+
+function shiftIsoDate(iso: string, deltaDays: number): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = y && m && d ? new Date(y, m - 1, d) : new Date();
+  dt.setDate(dt.getDate() + deltaDays);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(
+    dt.getDate()
+  ).padStart(2, '0')}`;
+}
+
+function formatDateBarLabel(iso: string, todayIso: string): { prefix: string; dateText: string } {
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = y && m && d ? new Date(y, m - 1, d) : new Date();
+  const dateText = dt.toLocaleDateString(undefined, {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+  });
+  if (iso === todayIso) {
+    return { prefix: 'Today', dateText };
+  }
+  if (iso === shiftIsoDate(todayIso, -1)) {
+    return { prefix: 'Yesterday', dateText };
+  }
+  return { prefix: 'Past Log', dateText };
+}
+
 export const NutritionView: React.FC<NutritionViewProps> = ({
   entries,
   savedMeals,
+  selectedDate,
+  sheetDaySummary,
   calorieTarget,
   proteinTarget,
   pendingCount,
@@ -73,7 +111,9 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
   stepCaloriesBurned,
   todayActivities,
   hapticsEnabled,
+  onSelectDate,
   onOpenAddMeal,
+  onEditEntry,
   onOpenMovement,
   onLogWeight,
   onRetryOffline,
@@ -83,11 +123,14 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
   onDeleteSavedMeal,
 }) => {
   const today = getTodayISO();
-  const todayEntries = entries.filter((e) => e.payload.date === today);
+  const isViewingToday = selectedDate === today;
+  const todayEntries = entries.filter((e) => e.payload.date === selectedDate);
+  const dateInfo = formatDateBarLabel(selectedDate, today);
 
   const [showWeightEditor, setShowWeightEditor] = useState(false);
   const [weightDraft, setWeightDraft] = useState<number>(latestWeight?.weight ?? 202.5);
   const [weightNotes, setWeightNotes] = useState('');
+  const [quickMultipliers, setQuickMultipliers] = useState<Record<string, number>>({});
 
   useEffect(() => {
     if (!showWeightEditor && latestWeight?.weight) {
@@ -95,7 +138,7 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
     }
   }, [latestWeight?.weight, showWeightEditor]);
 
-  const totals = todayEntries.reduce(
+  const localTotals = todayEntries.reduce(
     (acc, e) => ({
       calories: acc.calories + e.payload.calories,
       protein: acc.protein + e.payload.protein,
@@ -104,6 +147,18 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
     }),
     { calories: 0, protein: 0, carbs: 0, fat: 0 }
   );
+
+  const useSheetFallback =
+    todayEntries.length === 0 && Boolean(sheetDaySummary && sheetDaySummary.meals > 0);
+
+  const totals = useSheetFallback && sheetDaySummary
+    ? {
+        calories: sheetDaySummary.calories,
+        protein: sheetDaySummary.protein,
+        carbs: sheetDaySummary.carbs,
+        fat: sheetDaySummary.fat,
+      }
+    : localTotals;
 
   // Only count explicitly approved workout burns + daily step movement
   const approvedWorkoutBurn = todayActivities.reduce(
@@ -131,6 +186,56 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
 
   return (
     <div className="space-y-3.5">
+      {/* Day Switcher (< Yesterday | Today | Next >) */}
+      <div className="flex items-center justify-between gap-2 rounded-2xl border border-zinc-800/90 bg-zinc-900/90 px-2.5 py-1.5">
+        <button
+          type="button"
+          onClick={() => {
+            triggerHaptic(8, hapticsEnabled);
+            onSelectDate(shiftIsoDate(selectedDate, -1));
+          }}
+          aria-label="Previous day"
+          className="flex h-9 w-9 items-center justify-center rounded-xl border border-zinc-800 bg-zinc-950 text-zinc-300 transition hover:text-white active:scale-95"
+        >
+          <ChevronLeft className="h-4 w-4" />
+        </button>
+
+        <div className="flex min-w-0 items-center gap-2">
+          <Calendar className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+          <span className="truncate text-xs font-extrabold text-white">
+            <span className={isViewingToday ? 'text-emerald-300' : 'text-amber-300'}>
+              {dateInfo.prefix}
+            </span>{' '}
+            <span className="text-zinc-500">·</span> {dateInfo.dateText}
+          </span>
+          {!isViewingToday && (
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic(8, hapticsEnabled);
+                onSelectDate(today);
+              }}
+              className="shrink-0 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-extrabold text-emerald-300 transition active:scale-95"
+            >
+              Jump to Today
+            </button>
+          )}
+        </div>
+
+        <button
+          type="button"
+          disabled={selectedDate >= today}
+          onClick={() => {
+            triggerHaptic(8, hapticsEnabled);
+            onSelectDate(shiftIsoDate(selectedDate, 1));
+          }}
+          aria-label="Next day"
+          className="flex h-9 w-9 items-center justify-center rounded-xl border border-zinc-800 bg-zinc-950 text-zinc-300 transition hover:text-white active:scale-95 disabled:opacity-30"
+        >
+          <ChevronRight className="h-4 w-4" />
+        </button>
+      </div>
+
       {/* Pending Offline Sync Banner */}
       {pendingCount > 0 && (
         <div className="flex items-center justify-between gap-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3">
@@ -447,46 +552,80 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
           </p>
         ) : (
           <div className="flex gap-2 overflow-x-auto pb-1">
-            {savedMeals.map((saved) => (
-              <div
-                key={saved.id}
-                className="relative flex w-[168px] shrink-0 flex-col justify-between rounded-xl border border-zinc-800 bg-zinc-950/90 p-2.5 transition hover:border-emerald-500/40"
-              >
-                <button
-                  type="button"
-                  onClick={() => onDeleteSavedMeal(saved.id)}
-                  aria-label={`Remove ${saved.name} from Quick Meals`}
-                  className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-800 hover:text-rose-400"
+            {savedMeals.map((saved) => {
+              const mult = quickMultipliers[saved.id] ?? 1;
+              const scaledCal = Math.round(saved.calories * mult);
+              const scaledPro = Math.round(saved.protein * mult);
+              return (
+                <div
+                  key={saved.id}
+                  className="relative flex w-[184px] shrink-0 flex-col justify-between rounded-xl border border-zinc-800 bg-zinc-950/90 p-2.5 transition hover:border-emerald-500/40"
                 >
-                  <X className="h-3 w-3" />
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => onDeleteSavedMeal(saved.id)}
+                    aria-label={`Remove ${saved.name} from Quick Meals`}
+                    className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-md text-zinc-500 transition hover:bg-zinc-800 hover:text-rose-400"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={() => onQuickLogSavedMeal(saved)}
-                  className="flex h-full w-full flex-col justify-between pr-5 text-left active:scale-[0.98]"
-                >
-                  <div>
-                    <span className="inline-block rounded-full bg-zinc-800 px-1.5 py-0.5 text-[9px] font-bold text-zinc-400">
-                      {saved.meal}
-                    </span>
-                    <p className="mt-1 line-clamp-2 text-xs font-bold leading-snug text-white">
-                      {saved.name}
-                    </p>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onQuickLogSavedMeal(saved, mult);
+                      if (mult !== 1) {
+                        setQuickMultipliers((prev) => ({ ...prev, [saved.id]: 1 }));
+                      }
+                    }}
+                    className="flex w-full flex-col justify-between pr-5 text-left active:scale-[0.98]"
+                  >
+                    <div>
+                      <span className="inline-block rounded-full bg-zinc-800 px-1.5 py-0.5 text-[9px] font-bold text-zinc-400">
+                        {saved.meal}
+                      </span>
+                      <p className="mt-1 line-clamp-2 text-xs font-bold leading-snug text-white">
+                        {saved.name}
+                      </p>
+                    </div>
 
-                  <div className="mt-2 flex items-center justify-between gap-1 text-[11px] font-bold tabular-nums">
-                    <span className="text-zinc-300">
-                      {saved.calories} <span className="text-zinc-500">kcal</span> ·{' '}
-                      <span className="text-emerald-300">{saved.protein}g P</span>
-                    </span>
-                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-300">
-                      <Plus className="h-3 w-3" strokeWidth={3} />
-                    </span>
+                    <div className="mt-2 flex items-center justify-between gap-1 text-[11px] font-bold tabular-nums">
+                      <span className="text-zinc-300">
+                        {scaledCal} <span className="text-zinc-500">kcal</span> ·{' '}
+                        <span className="text-emerald-300">{scaledPro}g P</span>
+                      </span>
+                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-300">
+                        <Plus className="h-3 w-3" strokeWidth={3} />
+                      </span>
+                    </div>
+                  </button>
+
+                  {/* Portion Multiplier Strip */}
+                  <div className="mt-2 grid grid-cols-4 gap-1 border-t border-zinc-800/80 pt-1.5">
+                    {QUICK_MULTIPLIERS.map((m) => {
+                      const active = mult === m;
+                      return (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic(6, hapticsEnabled);
+                            setQuickMultipliers((prev) => ({ ...prev, [saved.id]: m }));
+                          }}
+                          className={`rounded-md py-0.5 text-[10px] font-extrabold tabular-nums transition ${
+                            active
+                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                              : 'bg-zinc-900 text-zinc-500 hover:text-zinc-300'
+                          }`}
+                        >
+                          {m === 0.5 ? '½×' : `${m}×`}
+                        </button>
+                      );
+                    })}
                   </div>
-                </button>
-              </div>
-            ))}
+                </div>
+              );
+            })}
           </div>
         )}
       </section>
@@ -511,18 +650,37 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
         </div>
       )}
 
-      {/* Today's Food Log */}
+      {/* Selected Day's Food Log */}
       {todayEntries.length === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/40 px-6 py-10 text-center">
-          <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-zinc-800/80 text-zinc-400">
-            <Utensils className="h-6 w-6" />
+        useSheetFallback && sheetDaySummary ? (
+          <div className="rounded-2xl border border-zinc-800/90 bg-zinc-900/80 p-4">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-extrabold uppercase tracking-wider text-emerald-300">
+                Synced Sheet Summary ({sheetDaySummary.meals} meal
+                {sheetDaySummary.meals === 1 ? '' : 's'})
+              </span>
+              <span className="text-xs text-zinc-400">{selectedDate}</span>
+            </div>
+            <p className="mt-1.5 text-xs text-zinc-400">
+              Individual meal cards weren&apos;t cached locally on this device, showing synced
+              Google Sheets totals: {sheetDaySummary.calories.toLocaleString()} kcal ·{' '}
+              {sheetDaySummary.protein}g P · {sheetDaySummary.carbs}g C · {sheetDaySummary.fat}g F.
+            </p>
           </div>
-          <h3 className="text-base font-bold text-white">No meals logged today</h3>
-          <p className="mt-1 max-w-xs text-xs text-zinc-400">
-            Snap a photo, describe your meal, or scan a barcode above to start filling your calorie
-            ring.
-          </p>
-        </div>
+        ) : (
+          <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/40 px-6 py-10 text-center">
+            <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-zinc-800/80 text-zinc-400">
+              <Utensils className="h-6 w-6" />
+            </div>
+            <h3 className="text-base font-bold text-white">
+              {isViewingToday ? 'No meals logged today' : `No meals logged for ${dateInfo.dateText}`}
+            </h3>
+            <p className="mt-1 max-w-xs text-xs text-zinc-400">
+              Snap a photo, describe your meal, scan a barcode, or tap a Quick Meal above to log to{' '}
+              {isViewingToday ? 'today' : dateInfo.dateText}.
+            </p>
+          </div>
+        )
       ) : (
         <div className="space-y-2.5">
           {todayEntries.map((entry) => {
@@ -608,6 +766,15 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
                         </button>
                       );
                     })()}
+                    <button
+                      type="button"
+                      onClick={() => onEditEntry(entry)}
+                      aria-label={`Edit ${entry.payload.name}`}
+                      title="Edit meal"
+                      className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-800 hover:text-sky-300"
+                    >
+                      <PenLine className="h-3.5 w-3.5" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => onDeleteEntry(entry.localId)}

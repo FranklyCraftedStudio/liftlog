@@ -17,20 +17,31 @@ import { calculateStepCalories, getTodayISO } from './config';
 import {
   fetchQueueAndExercises,
   postActivityBurn,
+  postActivityDelete,
   postLoggedSet,
+  postMiscSyncPayload,
+  postNutritionDelete,
   postNutritionLog,
+  postNutritionUpdate,
   postStepsLog,
+  postSyncLibrary,
   postWeightLog,
 } from './services/api';
 import type {
   ActiveTab,
   ActivityBurnEntry,
   ActivityBurnPayload,
+  ActivityDeletePayload,
   AppSettings,
   BarcodeProduct,
+  LiftLogBackupData,
   LogSetPayload,
+  MiscSyncPayload,
+  NutritionDeletePayload,
   NutritionLogEntry,
   NutritionLogPayload,
+  NutritionUpdatePayload,
+  OfflineMiscEntry,
   OfflineNutritionEntry,
   OfflineQueueEntry,
   QueueItem,
@@ -59,8 +70,11 @@ import {
   loadCachedExercises,
   loadCachedQueue,
   loadCachedStats,
+  loadCustomBarcodes,
+  loadDeletedActivityKeys,
   loadLastSyncAt,
   loadNutritionLog,
+  loadOfflineMisc,
   loadOfflineNutrition,
   loadOfflineQueue,
   loadSavedMeals,
@@ -69,12 +83,15 @@ import {
   loadStepsLog,
   loadWeightLog,
   saveActivityBurnLog,
+  saveAllCustomBarcodes,
   saveCachedExercises,
   saveCachedQueue,
   saveCachedStats,
   saveCustomBarcodeProduct,
+  saveDeletedActivityKeys,
   saveLastSyncAt,
   saveNutritionLog,
+  saveOfflineMisc,
   saveOfflineNutrition,
   saveOfflineQueue,
   saveSavedMeals,
@@ -86,6 +103,22 @@ import {
 
 function makeLocalId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function makeActivitySignature(
+  date: string,
+  activity: string,
+  durationMinutes: number,
+  caloriesBurned: number,
+  entryId?: string
+): string {
+  if (entryId) return `id:${entryId}`;
+  return `sig:${date}:${activity}:${durationMinutes}:${caloriesBurned}`;
+}
+
+function isLegacyUnsupportedEndpointError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /Missing required field: exercise/i.test(msg);
 }
 
 const INITIAL_TIMER: RestTimerState = {
@@ -111,7 +144,19 @@ export function App() {
   const [offlineNutrition, setOfflineNutrition] = useState<OfflineNutritionEntry[]>(() =>
     loadOfflineNutrition()
   );
+  const [offlineMisc, setOfflineMisc] = useState<OfflineMiscEntry[]>(() => loadOfflineMisc());
   const [savedMeals, setSavedMeals] = useState<SavedMeal[]>(() => loadSavedMeals());
+  const [customBarcodes, setCustomBarcodes] = useState<Record<string, BarcodeProduct>>(() =>
+    loadCustomBarcodes()
+  );
+  const [deletedActivityKeys, setDeletedActivityKeys] = useState<string[]>(() =>
+    loadDeletedActivityKeys()
+  );
+  const [locallyAuthoritativeDates, setLocallyAuthoritativeDates] = useState<string[]>([]);
+  const [selectedNutritionDate, setSelectedNutritionDate] = useState<string>(() =>
+    getTodayISO()
+  );
+  const [editingMealEntry, setEditingMealEntry] = useState<NutritionLogEntry | null>(null);
   const [weeklyStats, setWeeklyStats] = useState<WeeklyStatsData | null>(() =>
     loadCachedStats()
   );
@@ -221,6 +266,18 @@ export function App() {
   }, [savedMeals]);
 
   useEffect(() => {
+    saveAllCustomBarcodes(customBarcodes);
+  }, [customBarcodes]);
+
+  useEffect(() => {
+    saveOfflineMisc(offlineMisc);
+  }, [offlineMisc]);
+
+  useEffect(() => {
+    saveDeletedActivityKeys(deletedActivityKeys);
+  }, [deletedActivityKeys]);
+
+  useEffect(() => {
     if (weeklyStats) {
       saveCachedStats(weeklyStats);
     }
@@ -317,18 +374,88 @@ export function App() {
     }));
   }, []);
 
-  // Retry pending offline payloads (both workouts and nutrition logs)
+  const enqueueMiscSync = useCallback((payload: MiscSyncPayload, localId?: string) => {
+    setOfflineMisc((prev) => {
+      const next = prev.filter((item) => {
+        if (payload.type === 'weight' && item.payload.type === 'weight') {
+          return item.payload.date !== payload.date;
+        }
+        if (payload.type === 'steps' && item.payload.type === 'steps') {
+          return item.payload.date !== payload.date;
+        }
+        if (payload.type === 'sync_library' && item.payload.type === 'sync_library') {
+          return false;
+        }
+        return true;
+      });
+      return [
+        ...next,
+        {
+          id: makeLocalId(),
+          localId,
+          queuedAt: new Date().toISOString(),
+          payload,
+        },
+      ];
+    });
+  }, []);
+
+  const applyDailyNutritionDelta = useCallback(
+    (
+      date: string,
+      delta: { calories: number; protein: number; carbs: number; fat: number; meals: number }
+    ) => {
+      setLocallyAuthoritativeDates((prev) => (prev.includes(date) ? prev : [...prev, date]));
+      setWeeklyStats((prev) => {
+        if (!prev) return prev;
+        const list = [...(prev.dailyNutrition ?? [])];
+        const idx = list.findIndex((d) => d.date === date);
+        if (idx >= 0) {
+          const cur = list[idx];
+          list[idx] = {
+            date,
+            calories: Math.max(0, cur.calories + delta.calories),
+            protein: Math.max(0, cur.protein + delta.protein),
+            carbs: Math.max(0, cur.carbs + delta.carbs),
+            fat: Math.max(0, cur.fat + delta.fat),
+            meals: Math.max(0, cur.meals + delta.meals),
+          };
+        } else if (delta.meals > 0) {
+          list.push({
+            date,
+            calories: Math.max(0, delta.calories),
+            protein: Math.max(0, delta.protein),
+            carbs: Math.max(0, delta.carbs),
+            fat: Math.max(0, delta.fat),
+            meals: Math.max(0, delta.meals),
+          });
+        }
+        return { ...prev, dailyNutrition: list };
+      });
+    },
+    []
+  );
+
+  // Retry pending offline payloads (workouts, nutrition logs, weight, steps, burns, edits/deletes)
   const retryOfflineQueue = useCallback(
     async (silent = false) => {
       if (retryingRef.current) return;
       const currentPending = loadOfflineQueue();
       const currentPendingMeals = loadOfflineNutrition();
-      if (currentPending.length === 0 && currentPendingMeals.length === 0) return;
+      const currentPendingMisc = loadOfflineMisc();
+      if (
+        currentPending.length === 0 &&
+        currentPendingMeals.length === 0 &&
+        currentPendingMisc.length === 0
+      ) {
+        return;
+      }
 
       const trimmedUrl = settings.apiUrl.trim();
       if (!trimmedUrl) {
         setOfflineQueue([]);
         setOfflineNutrition([]);
+        setOfflineMisc([]);
         setSessionLog((prev) =>
           prev.map((entry) =>
             entry.status === 'pending'
@@ -342,6 +469,21 @@ export function App() {
               ? { ...entry, status: 'mock', tab: 'Mock Mode', lastError: undefined }
               : entry
           )
+        );
+        setWeightLog((prev) =>
+          prev.map((w) => (w.status === 'pending' ? { ...w, status: 'mock' } : w))
+        );
+        setStepsByDate((prev) => {
+          const next = { ...prev };
+          for (const k of Object.keys(next)) {
+            if (next[k].status === 'pending') {
+              next[k] = { ...next[k], status: 'mock' };
+            }
+          }
+          return next;
+        });
+        setActivityBurnLog((prev) =>
+          prev.map((a) => (a.status === 'pending' ? { ...a, status: 'mock' } : a))
         );
         if (!silent) showToast('Resolved pending logs in Mock Mode', 'info');
         return;
@@ -357,6 +499,7 @@ export function App() {
 
       const remainingSets: OfflineQueueEntry[] = [];
       const remainingMeals: OfflineNutritionEntry[] = [];
+      const remainingMisc: OfflineMiscEntry[] = [];
       let syncedCount = 0;
 
       for (const item of currentPending) {
@@ -415,12 +558,53 @@ export function App() {
         }
       }
 
+      for (const miscItem of currentPendingMisc) {
+        try {
+          const res = await postMiscSyncPayload(trimmedUrl, miscItem.payload);
+          syncedCount += 1;
+          const p = miscItem.payload;
+          if (p.type === 'weight') {
+            setWeightLog((prev) =>
+              prev.map((w) =>
+                w.date === p.date ? { ...w, status: 'synced', tab: res.tab } : w
+              )
+            );
+          } else if (p.type === 'steps') {
+            setStepsByDate((prev) =>
+              prev[p.date] ? { ...prev, [p.date]: { ...prev[p.date], status: 'synced' } } : prev
+            );
+          } else if (p.type === 'activity') {
+            setActivityBurnLog((prev) =>
+              prev.map((a) =>
+                a.localId === miscItem.localId
+                  ? { ...a, status: 'synced', row: res.row, lastError: undefined }
+                  : a
+              )
+            );
+          } else if (p.type === 'update_nutrition' && miscItem.localId) {
+            setNutritionLog((prev) =>
+              prev.map((e) =>
+                e.localId === miscItem.localId
+                  ? { ...e, status: 'synced', row: res.row ?? e.row, lastError: undefined }
+                  : e
+              )
+            );
+          }
+        } catch (err) {
+          if (!isLegacyUnsupportedEndpointError(err)) {
+            remainingMisc.push(miscItem);
+          }
+        }
+      }
+
       setOfflineQueue(remainingSets);
       setOfflineNutrition(remainingMeals);
+      setOfflineMisc(remainingMisc);
       retryingRef.current = false;
       setIsRetryingOffline(false);
 
-      const totalRemaining = remainingSets.length + remainingMeals.length;
+      const totalRemaining =
+        remainingSets.length + remainingMeals.length + remainingMisc.length;
       if (syncedCount > 0 && totalRemaining === 0) {
         showToast(
           `Synced ${syncedCount} pending item${syncedCount === 1 ? '' : 's'}!`,
@@ -451,6 +635,22 @@ export function App() {
         }
         if (data.stats) {
           setWeeklyStats(data.stats);
+          setLocallyAuthoritativeDates([]);
+        }
+        if (data.savedMeals && data.savedMeals.length > 0) {
+          setSavedMeals((prev) => {
+            const byName = new Set(prev.map((m) => m.name.trim().toLowerCase()));
+            const additions = data.savedMeals!.filter(
+              (rm) => rm?.name && !byName.has(rm.name.trim().toLowerCase())
+            );
+            return additions.length > 0 ? [...prev, ...additions] : prev;
+          });
+        }
+        if (data.customBarcodes && Object.keys(data.customBarcodes).length > 0) {
+          setCustomBarcodes((prev) => ({
+            ...data.customBarcodes!,
+            ...prev,
+          }));
         }
         const nowIso = new Date().toISOString();
         setLastSyncAt(nowIso);
@@ -486,7 +686,9 @@ export function App() {
       settings.apiUrl.trim() !== '' &&
       typeof navigator !== 'undefined' &&
       navigator.onLine &&
-      (loadOfflineQueue().length > 0 || loadOfflineNutrition().length > 0)
+      (loadOfflineQueue().length > 0 ||
+        loadOfflineNutrition().length > 0 ||
+        loadOfflineMisc().length > 0)
     ) {
       void retryOfflineQueue(false);
     }
@@ -698,13 +900,18 @@ export function App() {
 
   const handleRefresh = useCallback(() => {
     triggerHaptic(12, settings.hapticsEnabled);
-    if ((offlineQueue.length > 0 || offlineNutrition.length > 0) && !isMockMode && isOnline) {
+    if (
+      (offlineQueue.length > 0 || offlineNutrition.length > 0 || offlineMisc.length > 0) &&
+      !isMockMode &&
+      isOnline
+    ) {
       void retryOfflineQueue(true);
     }
     void syncQueue(settings.apiUrl, true);
   }, [
     isMockMode,
     isOnline,
+    offlineMisc.length,
     offlineNutrition.length,
     offlineQueue.length,
     retryOfflineQueue,
@@ -712,6 +919,47 @@ export function App() {
     settings.hapticsEnabled,
     syncQueue,
   ]);
+
+  const handleStartIntermediateSetRest = useCallback(
+    (exerciseName: string, setNumber: number, totalSets: number) => {
+      unlockAudio();
+      playLogConfirmCue(settings.soundEnabled, settings.hapticsEnabled);
+      startRestTimer(settings.defaultRestSeconds);
+      showToast(
+        `${exerciseName} — Set ${setNumber}/${totalSets} done · Rest started`,
+        'success'
+      );
+    },
+    [
+      settings.defaultRestSeconds,
+      settings.hapticsEnabled,
+      settings.soundEnabled,
+      showToast,
+      startRestTimer,
+    ]
+  );
+
+  const pushLibraryToCloud = useCallback(
+    (nextMeals: SavedMeal[], nextBarcodes: Record<string, BarcodeProduct>) => {
+      const trimmed = settings.apiUrl.trim();
+      if (!trimmed) return;
+      const syncPayload = {
+        type: 'sync_library' as const,
+        savedMeals: nextMeals,
+        customBarcodes: nextBarcodes,
+      };
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        enqueueMiscSync(syncPayload);
+        return;
+      }
+      void postSyncLibrary(trimmed, syncPayload).catch((err) => {
+        if (!isLegacyUnsupportedEndpointError(err)) {
+          enqueueMiscSync(syncPayload);
+        }
+      });
+    },
+    [enqueueMiscSync, settings.apiUrl]
+  );
 
   const handleSaveSettings = useCallback(
     (next: AppSettings) => {
@@ -736,11 +984,15 @@ export function App() {
   }, [settings.hapticsEnabled, showToast]);
 
   const handleLogMeal = useCallback(
-    (payload: NutritionLogPayload) => {
+    (rawPayload: NutritionLogPayload) => {
       unlockAudio();
       playLogConfirmCue(settings.soundEnabled, settings.hapticsEnabled);
 
       const localId = makeLocalId();
+      const payload: NutritionLogPayload = {
+        ...rawPayload,
+        entryId: localId,
+      };
       const mock = settings.apiUrl.trim() === '';
       const initialEntry: NutritionLogEntry = {
         localId,
@@ -750,6 +1002,13 @@ export function App() {
         tab: mock ? 'Mock Mode' : undefined,
       };
       setNutritionLog((prev) => [initialEntry, ...prev]);
+      applyDailyNutritionDelta(payload.date, {
+        calories: payload.calories,
+        protein: payload.protein,
+        carbs: payload.carbs,
+        fat: payload.fat,
+        meals: 1,
+      });
 
       if (mock) {
         showToast(`Logged ${payload.calories} kcal (Mock Mode)`, 'success');
@@ -799,20 +1058,169 @@ export function App() {
                 : entry
             )
           );
-          showToast('Meal sync failed — update Apps Script or retry later', 'warning');
+          showToast('Meal sync failed — saved offline to retry', 'warning');
         });
     },
-    [settings.apiUrl, settings.hapticsEnabled, settings.soundEnabled, showToast]
+    [
+      applyDailyNutritionDelta,
+      settings.apiUrl,
+      settings.hapticsEnabled,
+      settings.soundEnabled,
+      showToast,
+    ]
+  );
+
+  const handleUpdateMeal = useCallback(
+    (localId: string, updatedPayload: NutritionLogPayload) => {
+      triggerHaptic(12, settings.hapticsEnabled);
+      const existing = nutritionLog.find((e) => e.localId === localId);
+      if (!existing) return;
+
+      const finalPayload: NutritionLogPayload = {
+        ...updatedPayload,
+        entryId: existing.payload.entryId ?? localId,
+      };
+      const mock = settings.apiUrl.trim() === '';
+
+      setNutritionLog((prev) =>
+        prev.map((e) =>
+          e.localId === localId
+            ? {
+                ...e,
+                payload: finalPayload,
+                status: mock ? 'mock' : e.status === 'synced' ? 'pending' : e.status,
+              }
+            : e
+        )
+      );
+
+      applyDailyNutritionDelta(finalPayload.date, {
+        calories: finalPayload.calories - existing.payload.calories,
+        protein: finalPayload.protein - existing.payload.protein,
+        carbs: finalPayload.carbs - existing.payload.carbs,
+        fat: finalPayload.fat - existing.payload.fat,
+        meals: 0,
+      });
+
+      if (mock) {
+        showToast(`Updated "${finalPayload.name}"`, 'success');
+        return;
+      }
+
+      // If still waiting in offlineNutrition, update its queued payload directly
+      const queuedOffline = offlineNutrition.some((o) => o.localId === localId);
+      if (queuedOffline) {
+        setOfflineNutrition((prev) =>
+          prev.map((o) => (o.localId === localId ? { ...o, payload: finalPayload } : o))
+        );
+        showToast(`Updated pending meal "${finalPayload.name}"`, 'success');
+        return;
+      }
+
+      const updateReq: NutritionUpdatePayload = {
+        type: 'update_nutrition',
+        entryId: finalPayload.entryId ?? localId,
+        row: existing.row,
+        previousDate: existing.payload.date,
+        previousName: existing.payload.name,
+        previousCalories: existing.payload.calories,
+        meal: finalPayload,
+      };
+
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        enqueueMiscSync(updateReq, localId);
+        showToast('Offline — meal edit queued to sync', 'warning');
+        return;
+      }
+
+      void postNutritionUpdate(settings.apiUrl, updateReq)
+        .then((res) => {
+          setNutritionLog((prev) =>
+            prev.map((e) =>
+              e.localId === localId
+                ? { ...e, status: 'synced', row: res.row ?? e.row, lastError: undefined }
+                : e
+            )
+          );
+          showToast(`Updated "${finalPayload.name}"`, 'success');
+        })
+        .catch((err) => {
+          if (isLegacyUnsupportedEndpointError(err)) {
+            setNutritionLog((prev) =>
+              prev.map((e) => (e.localId === localId ? { ...e, status: 'synced' } : e))
+            );
+            showToast('Updated locally (redeploy Code.gs to sync edits)', 'info');
+          } else {
+            enqueueMiscSync(updateReq, localId);
+            showToast('Updated locally — queued to sync', 'warning');
+          }
+        });
+    },
+    [
+      applyDailyNutritionDelta,
+      enqueueMiscSync,
+      nutritionLog,
+      offlineNutrition,
+      settings.apiUrl,
+      settings.hapticsEnabled,
+      showToast,
+    ]
   );
 
   const handleDeleteNutritionEntry = useCallback(
     (localId: string) => {
       triggerHaptic(12, settings.hapticsEnabled);
+      const target = nutritionLog.find((e) => e.localId === localId);
+      const wasUnsentOffline = offlineNutrition.some((o) => o.localId === localId);
+
       setNutritionLog((prev) => prev.filter((e) => e.localId !== localId));
       setOfflineNutrition((prev) => prev.filter((e) => e.localId !== localId));
-      showToast('Removed from local meal log', 'info');
+      setOfflineMisc((prev) => prev.filter((m) => m.localId !== localId));
+
+      if (target) {
+        applyDailyNutritionDelta(target.payload.date, {
+          calories: -target.payload.calories,
+          protein: -target.payload.protein,
+          carbs: -target.payload.carbs,
+          fat: -target.payload.fat,
+          meals: -1,
+        });
+
+        const trimmed = settings.apiUrl.trim();
+        if (trimmed && !wasUnsentOffline) {
+          const delPayload: NutritionDeletePayload = {
+            type: 'delete_nutrition',
+            entryId: target.payload.entryId ?? target.localId,
+            row: target.row,
+            date: target.payload.date,
+            name: target.payload.name,
+            calories: target.payload.calories,
+            time: target.payload.time,
+          };
+
+          if (typeof navigator !== 'undefined' && !navigator.onLine) {
+            enqueueMiscSync(delPayload);
+          } else {
+            void postNutritionDelete(trimmed, delPayload).catch((err) => {
+              if (!isLegacyUnsupportedEndpointError(err)) {
+                enqueueMiscSync(delPayload);
+              }
+            });
+          }
+        }
+      }
+
+      showToast('Removed meal', 'info');
     },
-    [settings.hapticsEnabled, showToast]
+    [
+      applyDailyNutritionDelta,
+      enqueueMiscSync,
+      nutritionLog,
+      offlineNutrition,
+      settings.apiUrl,
+      settings.hapticsEnabled,
+      showToast,
+    ]
   );
 
   const handleSaveMeal = useCallback(
@@ -827,60 +1235,71 @@ export function App() {
         const idx = prev.findIndex(
           (m) => m.name.trim().toLowerCase() === cleanName.toLowerCase()
         );
+        let next: SavedMeal[];
         if (idx >= 0) {
           updatedExisting = true;
-          const next = [...prev];
+          next = [...prev];
           next[idx] = {
             ...next[idx],
             ...mealData,
             name: cleanName,
           };
-          return next;
+        } else {
+          const created: SavedMeal = {
+            ...mealData,
+            name: cleanName,
+            id: makeLocalId(),
+            createdAt: now,
+            useCount: 0,
+          };
+          next = [created, ...prev];
         }
-        const created: SavedMeal = {
-          ...mealData,
-          name: cleanName,
-          id: makeLocalId(),
-          createdAt: now,
-          useCount: 0,
-        };
-        return [created, ...prev];
+        pushLibraryToCloud(next, customBarcodes);
+        return next;
       });
 
       showToast(
-        updatedExisting ? `Updated "${cleanName}" in Quick Meals` : `Saved "${cleanName}" to Quick Meals`,
+        updatedExisting
+          ? `Updated "${cleanName}" in Quick Meals`
+          : `Saved "${cleanName}" to Quick Meals`,
         'success'
       );
     },
-    [settings.hapticsEnabled, showToast]
+    [customBarcodes, pushLibraryToCloud, settings.hapticsEnabled, showToast]
   );
 
   const handleDeleteSavedMeal = useCallback(
     (id: string) => {
       triggerHaptic(12, settings.hapticsEnabled);
-      setSavedMeals((prev) => prev.filter((m) => m.id !== id));
+      setSavedMeals((prev) => {
+        const next = prev.filter((m) => m.id !== id);
+        pushLibraryToCloud(next, customBarcodes);
+        return next;
+      });
       showToast('Removed from Quick Meals', 'info');
     },
-    [settings.hapticsEnabled, showToast]
+    [customBarcodes, pushLibraryToCloud, settings.hapticsEnabled, showToast]
   );
 
   const handleQuickLogSavedMeal = useCallback(
-    (saved: SavedMeal) => {
+    (saved: SavedMeal, multiplier = 1) => {
+      const safeMult = multiplier > 0 ? multiplier : 1;
       const timeLabel = new Date().toLocaleTimeString(undefined, {
         hour: 'numeric',
         minute: '2-digit',
       });
       const payload: NutritionLogPayload = {
         type: 'nutrition',
-        date: getTodayISO(),
+        date: selectedNutritionDate || getTodayISO(),
         time: timeLabel,
         meal: saved.meal,
         name: saved.name,
-        calories: saved.calories,
-        protein: saved.protein,
-        carbs: saved.carbs,
-        fat: saved.fat,
-        servingLabel: saved.servingLabel,
+        calories: Math.round(saved.calories * safeMult),
+        protein: Math.round(saved.protein * safeMult),
+        carbs: Math.round(saved.carbs * safeMult),
+        fat: Math.round(saved.fat * safeMult),
+        servingLabel:
+          safeMult !== 1 ? `${safeMult} × ${saved.servingLabel}` : saved.servingLabel,
         source: 'saved',
         notes: saved.notes,
       };
@@ -896,18 +1315,93 @@ export function App() {
 
       handleLogMeal(payload);
     },
-    [handleLogMeal]
+    [handleLogMeal, selectedNutritionDate]
   );
 
   const handleSaveCustomBarcode = useCallback(
     (customProd: BarcodeProduct, showToastNotification = true) => {
       triggerHaptic(12, settings.hapticsEnabled);
       saveCustomBarcodeProduct(customProd);
+      setCustomBarcodes((prev) => {
+        const next = { ...prev, [customProd.barcode]: customProd };
+        pushLibraryToCloud(savedMeals, next);
+        return next;
+      });
       if (showToastNotification) {
         showToast(`Saved nutrition for barcode ${customProd.barcode}`, 'success');
       }
     },
-    [settings.hapticsEnabled, showToast]
+    [pushLibraryToCloud, savedMeals, settings.hapticsEnabled, showToast]
+  );
+
+  const handleExportBackup = useCallback(() => {
+    const backup: LiftLogBackupData = {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      savedMeals,
+      customBarcodes,
+      calorieTarget: settings.calorieTarget,
+      proteinTarget: settings.proteinTarget,
+      defaultRestSeconds: settings.defaultRestSeconds,
+    };
+    const blob = new Blob([JSON.stringify(backup, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `liftlog-backup-${getTodayISO()}.json`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    showToast('Downloaded LiftLog JSON backup', 'success');
+  }, [
+    customBarcodes,
+    savedMeals,
+    settings.calorieTarget,
+    settings.defaultRestSeconds,
+    settings.proteinTarget,
+    showToast,
+  ]);
+
+  const handleImportBackup = useCallback(
+    (file: File) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const parsed = JSON.parse(String(reader.result)) as Partial<LiftLogBackupData>;
+          const incomingMeals = Array.isArray(parsed.savedMeals) ? parsed.savedMeals : [];
+          const incomingCodes =
+            parsed.customBarcodes && typeof parsed.customBarcodes === 'object'
+              ? parsed.customBarcodes
+              : {};
+
+          const nextBarcodes = { ...customBarcodes, ...incomingCodes };
+          setCustomBarcodes(nextBarcodes);
+
+          let mergedMeals = [...savedMeals];
+          const seen = new Set(mergedMeals.map((m) => m.name.trim().toLowerCase()));
+          for (const m of incomingMeals) {
+            if (m?.name && !seen.has(m.name.trim().toLowerCase())) {
+              seen.add(m.name.trim().toLowerCase());
+              mergedMeals = [...mergedMeals, m];
+            }
+          }
+          setSavedMeals(mergedMeals);
+          pushLibraryToCloud(mergedMeals, nextBarcodes);
+
+          showToast(
+            `Imported ${incomingMeals.length} Quick Meals & ${Object.keys(incomingCodes).length} barcodes`,
+            'success'
+          );
+        } catch {
+          showToast('Invalid LiftLog backup JSON file', 'error');
+        }
+      };
+      reader.readAsText(file);
+    },
+    [customBarcodes, pushLibraryToCloud, savedMeals, showToast]
   );
 
   const handleCopyRecap = useCallback(
@@ -964,6 +1458,20 @@ export function App() {
   const currentWeightLb = latestWeight?.weight ?? 202.5;
   const todayWeightLogged = latestWeight?.date === todayIso;
 
+  const selectedDayStepsEntry = useMemo(() => {
+    const local = stepsByDate[selectedNutritionDate];
+    const sheet =
+      weeklyStats?.todaySteps?.date === selectedNutritionDate ? weeklyStats.todaySteps : null;
+    if (local && sheet) {
+      return local.steps >= sheet.steps
+        ? { steps: local.steps, caloriesBurned: local.caloriesBurned }
+        : { steps: sheet.steps, caloriesBurned: sheet.caloriesBurned };
+    }
+    if (local) return { steps: local.steps, caloriesBurned: local.caloriesBurned };
+    if (sheet) return { steps: sheet.steps, caloriesBurned: sheet.caloriesBurned };
+    return { steps: 0, caloriesBurned: 0 };
+  }, [stepsByDate, selectedNutritionDate, weeklyStats?.todaySteps]);
+
   const todayStepsEntry = useMemo(() => {
     const local = stepsByDate[todayIso];
     const sheet = weeklyStats?.todaySteps?.date === todayIso ? weeklyStats.todaySteps : null;
@@ -977,51 +1485,88 @@ export function App() {
     return { steps: 0, caloriesBurned: 0 };
   }, [stepsByDate, todayIso, weeklyStats?.todaySteps]);
 
-  const todayActivities = useMemo<ActivityBurnEntry[]>(() => {
-    const localToday = activityBurnLog.filter((a) => a.payload.date === todayIso);
-    const sheetActivities = weeklyStats?.todayActivities ?? [];
-    if (sheetActivities.length === 0) return localToday;
+  const buildDayActivities = useCallback(
+    (dateIso: string): ActivityBurnEntry[] => {
+      const deletedSet = new Set(deletedActivityKeys);
+      const localDay = activityBurnLog.filter((a) => a.payload.date === dateIso);
+      const sheetActivities = weeklyStats?.todayActivities ?? [];
+      if (sheetActivities.length === 0) return localDay;
 
-    // Include any AI-pushed activities from Google Sheets that aren't already in local log
-    const merged = [...localToday];
-    for (let i = 0; i < sheetActivities.length; i++) {
-      const sa = sheetActivities[i];
-      if (sa.date !== todayIso) continue;
-      const alreadyPresent = localToday.some(
-        (l) =>
-          l.payload.activity === sa.activity &&
-          l.payload.durationMinutes === sa.durationMinutes &&
-          l.payload.caloriesBurned === sa.caloriesBurned
-      );
-      if (!alreadyPresent) {
-        merged.push({
-          localId: `sheet-act-${i}-${sa.activity}`,
-          loggedAt: new Date().toISOString(),
-          status: 'synced',
-          payload: {
-            type: 'activity',
-            date: sa.date,
-            activity: (sa.activity as ActivityBurnPayload['activity']) || 'Custom',
-            durationMinutes: sa.durationMinutes,
-            intensity: 'Moderate',
-            caloriesBurned: sa.caloriesBurned,
-            weightUsed: currentWeightLb,
-            countInBudget: sa.countInBudget,
-            source: sa.source === 'ai' ? 'ai' : 'manual',
-            notes: '',
-          },
-        });
+      const merged = [...localDay];
+      for (let i = 0; i < sheetActivities.length; i++) {
+        const sa = sheetActivities[i];
+        if (sa.date !== dateIso) continue;
+        const idSig = sa.entryId ? `id:${sa.entryId}` : null;
+        const valSig = makeActivitySignature(
+          sa.date,
+          sa.activity,
+          sa.durationMinutes,
+          sa.caloriesBurned
+        );
+        if ((idSig && deletedSet.has(idSig)) || deletedSet.has(valSig)) {
+          continue;
+        }
+
+        const alreadyPresent = localDay.some(
+          (l) =>
+            (sa.entryId && (l.payload.entryId === sa.entryId || l.localId === sa.entryId)) ||
+            (l.payload.activity === sa.activity &&
+              l.payload.durationMinutes === sa.durationMinutes &&
+              l.payload.caloriesBurned === sa.caloriesBurned)
+        );
+        if (!alreadyPresent) {
+          merged.push({
+            localId: sa.entryId || `sheet-act-${i}-${sa.activity}`,
+            loggedAt: new Date().toISOString(),
+            status: 'synced',
+            row: sa.row,
+            payload: {
+              type: 'activity',
+              entryId: sa.entryId,
+              date: sa.date,
+              activity: (sa.activity as ActivityBurnPayload['activity']) || 'Custom',
+              durationMinutes: sa.durationMinutes,
+              intensity: 'Moderate',
+              caloriesBurned: sa.caloriesBurned,
+              weightUsed: currentWeightLb,
+              countInBudget: sa.countInBudget,
+              source: sa.source === 'ai' ? 'ai' : 'manual',
+              notes: '',
+            },
+          });
+        }
       }
+      return merged;
+    },
+    [activityBurnLog, currentWeightLb, deletedActivityKeys, weeklyStats?.todayActivities]
+  );
+
+  const todayActivities = useMemo<ActivityBurnEntry[]>(
+    () => buildDayActivities(todayIso),
+    [buildDayActivities, todayIso]
+  );
+
+  const selectedDayActivities = useMemo<ActivityBurnEntry[]>(
+    () => buildDayActivities(selectedNutritionDate),
+    [buildDayActivities, selectedNutritionDate]
+  );
+
+  const selectedDaySheetSummary = useMemo(() => {
+    if (locallyAuthoritativeDates.includes(selectedNutritionDate)) {
+      return null;
     }
-    return merged;
-  }, [activityBurnLog, todayIso, weeklyStats?.todayActivities, currentWeightLb]);
+    return (
+      weeklyStats?.dailyNutrition?.find((d) => d.date === selectedNutritionDate) ?? null
+    );
+  }, [locallyAuthoritativeDates, selectedNutritionDate, weeklyStats?.dailyNutrition]);
 
   const handleLogWeight = useCallback(
     (weight: number, notes: string) => {
       unlockAudio();
       playLogConfirmCue(settings.soundEnabled, settings.hapticsEnabled);
-      const date = getTodayISO();
+      const date = selectedNutritionDate || getTodayISO();
       const mock = settings.apiUrl.trim() === '';
+      const weightPayload = { type: 'weight' as const, date, weight, notes };
 
       const newEntry: WeightLogEntry = {
         date,
@@ -1038,8 +1583,14 @@ export function App() {
         return;
       }
 
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        enqueueMiscSync(weightPayload);
+        showToast('Offline — weight queued to sync', 'warning');
+        return;
+      }
+
       showToast(`Logging ${weight.toFixed(1)} lb...`, 'info');
-      void postWeightLog(settings.apiUrl, { type: 'weight', date, weight, notes })
+      void postWeightLog(settings.apiUrl, weightPayload)
         .then((res) => {
           setWeightLog((prev) =>
             prev.map((w) =>
@@ -1052,19 +1603,35 @@ export function App() {
           );
         })
         .catch(() => {
-          showToast('Saved weight locally — update Apps Script to sync', 'warning');
+          enqueueMiscSync(weightPayload);
+          showToast('Saved weight offline — will retry online', 'warning');
         });
     },
-    [settings.apiUrl, settings.hapticsEnabled, settings.soundEnabled, showToast]
+    [
+      enqueueMiscSync,
+      selectedNutritionDate,
+      settings.apiUrl,
+      settings.hapticsEnabled,
+      settings.soundEnabled,
+      showToast,
+    ]
   );
 
   const handleSaveSteps = useCallback(
     (steps: number, caloriesBurned: number) => {
       triggerHaptic(15, settings.hapticsEnabled);
-      const date = getTodayISO();
+      const date = selectedNutritionDate || getTodayISO();
       const mock = settings.apiUrl.trim() === '';
       const computedBurn =
         caloriesBurned > 0 ? caloriesBurned : calculateStepCalories(steps, currentWeightLb);
+      const stepsPayload = {
+        type: 'steps' as const,
+        date,
+        steps,
+        caloriesBurned: computedBurn,
+        weightUsed: currentWeightLb,
+        source: 'manual' as const,
+      };
 
       setStepsByDate((prev) => ({
         ...prev,
@@ -1082,14 +1649,13 @@ export function App() {
         return;
       }
 
-      void postStepsLog(settings.apiUrl, {
-        type: 'steps',
-        date,
-        steps,
-        caloriesBurned: computedBurn,
-        weightUsed: currentWeightLb,
-        source: 'manual',
-      })
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        enqueueMiscSync(stepsPayload);
+        showToast(`Offline — ${steps.toLocaleString()} steps queued to sync`, 'warning');
+        return;
+      }
+
+      void postStepsLog(settings.apiUrl, stepsPayload)
         .then(() => {
           setStepsByDate((prev) =>
             prev[date] ? { ...prev, [date]: { ...prev[date], status: 'synced' } } : prev
@@ -1097,17 +1663,29 @@ export function App() {
           showToast(`Synced ${steps.toLocaleString()} steps (+${computedBurn} kcal)`, 'success');
         })
         .catch(() => {
-          showToast(`Saved ${steps.toLocaleString()} steps locally`, 'info');
+          enqueueMiscSync(stepsPayload);
+          showToast(`Saved ${steps.toLocaleString()} steps offline to retry`, 'warning');
         });
     },
-    [currentWeightLb, settings.apiUrl, settings.hapticsEnabled, showToast]
+    [
+      currentWeightLb,
+      enqueueMiscSync,
+      selectedNutritionDate,
+      settings.apiUrl,
+      settings.hapticsEnabled,
+      showToast,
+    ]
   );
 
   const handleLogActivityBurn = useCallback(
-    (payload: ActivityBurnPayload) => {
+    (rawPayload: ActivityBurnPayload) => {
       unlockAudio();
       playLogConfirmCue(settings.soundEnabled, settings.hapticsEnabled);
       const localId = makeLocalId();
+      const payload: ActivityBurnPayload = {
+        ...rawPayload,
+        entryId: localId,
+      };
       const mock = settings.apiUrl.trim() === '';
 
       setActivityBurnLog((prev) => [
@@ -1130,27 +1708,94 @@ export function App() {
         return;
       }
 
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        enqueueMiscSync(payload, localId);
+        showToast('Offline — workout burn queued to sync', 'warning');
+        return;
+      }
+
       void postActivityBurn(settings.apiUrl, payload)
-        .then(() => {
+        .then((res) => {
           setActivityBurnLog((prev) =>
-            prev.map((a) => (a.localId === localId ? { ...a, status: 'synced' } : a))
+            prev.map((a) =>
+              a.localId === localId ? { ...a, status: 'synced', row: res.row } : a
+            )
           );
           showToast(`Synced +${payload.caloriesBurned} kcal workout burn`, 'success');
         })
         .catch(() => {
-          showToast('Saved workout burn locally — update Apps Script to sync', 'warning');
+          enqueueMiscSync(payload, localId);
+          showToast('Saved workout burn offline — will retry online', 'warning');
         });
     },
-    [settings.apiUrl, settings.hapticsEnabled, settings.soundEnabled, showToast]
+    [
+      enqueueMiscSync,
+      settings.apiUrl,
+      settings.hapticsEnabled,
+      settings.soundEnabled,
+      showToast,
+    ]
   );
 
   const handleDeleteActivityBurn = useCallback(
     (localId: string) => {
       triggerHaptic(10, settings.hapticsEnabled);
+      const target =
+        activityBurnLog.find((a) => a.localId === localId) ??
+        selectedDayActivities.find((a) => a.localId === localId);
+      const wasQueuedOffline = offlineMisc.some((m) => m.localId === localId);
+
       setActivityBurnLog((prev) => prev.filter((a) => a.localId !== localId));
+      setOfflineMisc((prev) => prev.filter((m) => m.localId !== localId));
+
+      if (target) {
+        const valSig = makeActivitySignature(
+          target.payload.date,
+          target.payload.activity,
+          target.payload.durationMinutes,
+          target.payload.caloriesBurned
+        );
+        const idSig = target.payload.entryId ? `id:${target.payload.entryId}` : null;
+        setDeletedActivityKeys((prev) => {
+          const next = [...prev, valSig];
+          if (idSig) next.push(idSig);
+          return Array.from(new Set(next));
+        });
+
+        const trimmed = settings.apiUrl.trim();
+        if (trimmed && !wasQueuedOffline) {
+          const delPayload: ActivityDeletePayload = {
+            type: 'delete_activity',
+            entryId: target.payload.entryId ?? localId,
+            row: target.row,
+            date: target.payload.date,
+            activity: target.payload.activity,
+            durationMinutes: target.payload.durationMinutes,
+            caloriesBurned: target.payload.caloriesBurned,
+          };
+          if (typeof navigator !== 'undefined' && !navigator.onLine) {
+            enqueueMiscSync(delPayload);
+          } else {
+            void postActivityDelete(trimmed, delPayload).catch((err) => {
+              if (!isLegacyUnsupportedEndpointError(err)) {
+                enqueueMiscSync(delPayload);
+              }
+            });
+          }
+        }
+      }
+
       showToast('Removed workout burn', 'info');
     },
-    [settings.hapticsEnabled, showToast]
+    [
+      activityBurnLog,
+      enqueueMiscSync,
+      offlineMisc,
+      selectedDayActivities,
+      settings.apiUrl,
+      settings.hapticsEnabled,
+      showToast,
+    ]
   );
 
   // Sync hardware pedometer steps when running inside the Android APK
@@ -1220,7 +1865,8 @@ export function App() {
     latestWeight,
   ]);
 
-  const totalPendingCount = offlineQueue.length + offlineNutrition.length;
+  const nutritionPendingCount = offlineNutrition.length + offlineMisc.length;
+  const totalPendingCount = offlineQueue.length + nutritionPendingCount;
 
   return (
     <div className="flex h-[100dvh] w-full flex-col overflow-hidden bg-zinc-950 text-zinc-50">
@@ -1382,6 +2028,7 @@ export function App() {
                     key={`${item.id}-${item.row ?? 'x'}`}
                     item={item}
                     hapticsEnabled={settings.hapticsEnabled}
+                    onStartSetRest={handleStartIntermediateSetRest}
                     onLogSet={(payload, queueId) => handleLogSet(payload, queueId)}
                   />
                 ))
@@ -1423,19 +2070,29 @@ export function App() {
               <NutritionView
                 entries={nutritionLog}
                 savedMeals={savedMeals}
+                selectedDate={selectedNutritionDate}
+                sheetDaySummary={selectedDaySheetSummary}
                 calorieTarget={settings.calorieTarget}
                 proteinTarget={settings.proteinTarget}
-                pendingCount={offlineNutrition.length}
+                pendingCount={nutritionPendingCount}
                 isRetrying={isRetryingOffline}
                 latestWeight={latestWeight}
                 todayWeightLogged={todayWeightLogged}
-                todaySteps={todayStepsEntry.steps}
-                stepCaloriesBurned={todayStepsEntry.caloriesBurned}
-                todayActivities={todayActivities}
+                todaySteps={selectedDayStepsEntry.steps}
+                stepCaloriesBurned={selectedDayStepsEntry.caloriesBurned}
+                todayActivities={selectedDayActivities}
                 hapticsEnabled={settings.hapticsEnabled}
+                onSelectDate={setSelectedNutritionDate}
                 onOpenAddMeal={(m) => {
                   triggerHaptic(10, settings.hapticsEnabled);
+                  setEditingMealEntry(null);
                   setAddMealMode(m);
+                  setShowAddMeal(true);
+                }}
+                onEditEntry={(entry) => {
+                  triggerHaptic(10, settings.hapticsEnabled);
+                  setEditingMealEntry(entry);
+                  setAddMealMode('manual');
                   setShowAddMeal(true);
                 }}
                 onOpenMovement={(sec) => {
@@ -1455,6 +2112,7 @@ export function App() {
             <StatsView
               stats={weeklyStats}
               nutritionLog={nutritionLog}
+              locallyAuthoritativeDates={locallyAuthoritativeDates}
               sessionLog={sessionLog}
               calorieTarget={settings.calorieTarget}
               proteinTarget={settings.proteinTarget}
@@ -1510,7 +2168,7 @@ export function App() {
         activeTab={activeTab}
         queueCount={queue.length}
         todayMealCount={todayMealCount}
-        pendingNutritionCount={offlineNutrition.length}
+        pendingNutritionCount={nutritionPendingCount}
         sessionCount={sessionLog.length}
         pendingCount={offlineQueue.length}
         isSundayMorning={isSundayMorning}
@@ -1532,12 +2190,18 @@ export function App() {
       <AddMealSheet
         open={showAddMeal}
         initialMode={addMealMode}
+        targetDate={selectedNutritionDate}
+        editingEntry={editingMealEntry}
         savedMeals={savedMeals}
         geminiApiKey={settings.geminiApiKey}
         hapticsEnabled={settings.hapticsEnabled}
-        onClose={() => setShowAddMeal(false)}
+        onClose={() => {
+          setShowAddMeal(false);
+          setEditingMealEntry(null);
+        }}
         onOpenSettings={() => setShowSettings(true)}
         onLogMeal={handleLogMeal}
+        onUpdateMeal={handleUpdateMeal}
         onSaveMeal={handleSaveMeal}
         onSaveCustomBarcode={handleSaveCustomBarcode}
         onQuickLogSavedMeal={handleQuickLogSavedMeal}
@@ -1547,9 +2211,10 @@ export function App() {
       <MovementSheet
         open={showMovementSheet}
         initialSection={movementSection}
+        targetDate={selectedNutritionDate}
         currentWeightLb={currentWeightLb}
-        todaySteps={todayStepsEntry.steps}
-        todayActivities={todayActivities}
+        todaySteps={selectedDayStepsEntry.steps}
+        todayActivities={selectedDayActivities}
         hapticsEnabled={settings.hapticsEnabled}
         onClose={() => setShowMovementSheet(false)}
         onSaveSteps={handleSaveSteps}
@@ -1563,8 +2228,12 @@ export function App() {
         settings={settings}
         pendingCount={totalPendingCount}
         lastSyncAt={lastSyncAt}
+        savedMealsCount={savedMeals.length}
+        customBarcodesCount={Object.keys(customBarcodes).length}
         onClose={() => setShowSettings(false)}
         onSave={handleSaveSettings}
+        onExportBackup={handleExportBackup}
+        onImportBackup={handleImportBackup}
       />
 
       <HeartRateModal

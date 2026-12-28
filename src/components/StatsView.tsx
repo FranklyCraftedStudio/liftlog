@@ -22,6 +22,7 @@ import type {
 interface StatsViewProps {
   stats: WeeklyStatsData | null;
   nutritionLog: NutritionLogEntry[];
+  locallyAuthoritativeDates?: string[];
   sessionLog: SessionLogEntry[];
   calorieTarget: number;
   proteinTarget: number;
@@ -97,6 +98,7 @@ function buildDateWindow(mode: RecapWindow): string[] {
 export const StatsView: React.FC<StatsViewProps> = ({
   stats,
   nutritionLog,
+  locallyAuthoritativeDates = [],
   sessionLog,
   calorieTarget,
   proteinTarget,
@@ -142,16 +144,23 @@ export const StatsView: React.FC<StatsViewProps> = ({
       localByDate.set(d, cur);
     }
 
-    // Prefer whichever source has more logged meals for that date
+    // Prefer local totals whenever the date was locally modified or has >= meals than cached Sheets
+    const authSet = new Set(locallyAuthoritativeDates);
+    for (const d of authSet) {
+      if (!localByDate.has(d)) {
+        map.set(d, { date: d, calories: 0, protein: 0, carbs: 0, fat: 0, meals: 0 });
+      }
+    }
+
     for (const [date, localStat] of localByDate.entries()) {
       const sheetStat = map.get(date);
-      if (!sheetStat || localStat.meals > sheetStat.meals) {
+      if (!sheetStat || authSet.has(date) || localStat.meals >= sheetStat.meals) {
         map.set(date, localStat);
       }
     }
 
     return map;
-  }, [stats?.dailyNutrition, nutritionLog]);
+  }, [stats?.dailyNutrition, nutritionLog, locallyAuthoritativeDates]);
 
   const windowDates = useMemo(() => buildDateWindow(windowMode), [windowMode]);
 
