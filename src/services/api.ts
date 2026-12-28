@@ -1,5 +1,11 @@
 import { createMockQueue, getTodayISO, MOCK_EXERCISES } from '../config';
-import type { LogSetPayload, LogSetResponse, QueueApiResponse, QueueItem } from '../types';
+import type {
+  LogSetPayload,
+  LogSetResponse,
+  NutritionLogPayload,
+  QueueApiResponse,
+  QueueItem,
+} from '../types';
 
 function normalizeQueueItem(raw: Partial<QueueItem>, index: number): QueueItem {
   const num = (val: unknown, fallback: number): number => {
@@ -101,6 +107,44 @@ export async function postLoggedSet(
 
     if (!res.ok) {
       throw new Error(`HTTP ${res.status} while logging set`);
+    }
+
+    const data = (await res.json()) as LogSetResponse;
+    if (!data || data.ok !== true) {
+      throw new Error(data?.error || 'Apps Script returned an unsuccessful response');
+    }
+    return data;
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
+
+export async function postNutritionLog(
+  apiUrl: string,
+  payload: NutritionLogPayload
+): Promise<LogSetResponse> {
+  const trimmed = apiUrl.trim();
+  if (!trimmed) {
+    await new Promise((r) => setTimeout(r, 140));
+    return { ok: true, tab: 'Mock Mode', row: 0 };
+  }
+
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 15000);
+
+  try {
+    const res = await fetch(trimmed, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'text/plain;charset=utf-8',
+      },
+      body: JSON.stringify(payload),
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} while logging meal`);
     }
 
     const data = (await res.json()) as LogSetResponse;

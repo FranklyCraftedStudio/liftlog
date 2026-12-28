@@ -1,10 +1,12 @@
 import React from 'react';
-import { ClipboardCheck, ListChecks } from 'lucide-react';
+import { ClipboardCheck, ListChecks, Utensils } from 'lucide-react';
 import type { ActiveTab } from '../types';
 
 interface BottomNavProps {
   activeTab: ActiveTab;
   queueCount: number;
+  todayMealCount: number;
+  pendingNutritionCount: number;
   sessionCount: number;
   pendingCount: number;
   onSelectTab: (tab: ActiveTab) => void;
@@ -13,6 +15,8 @@ interface BottomNavProps {
 export const BottomNav: React.FC<BottomNavProps> = ({
   activeTab,
   queueCount,
+  todayMealCount,
+  pendingNutritionCount,
   sessionCount,
   pendingCount,
   onSelectTab,
@@ -22,7 +26,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
       aria-label="Primary Navigation"
       className="pb-safe shrink-0 border-t border-zinc-800/90 bg-zinc-950/95 backdrop-blur-md"
     >
-      <div className="mx-auto grid max-w-lg grid-cols-2 px-2 py-1.5">
+      <div className="mx-auto grid max-w-lg grid-cols-3 px-2 py-1.5">
         <button
           type="button"
           onClick={() => onSelectTab('queue')}
@@ -41,6 +45,30 @@ export const BottomNav: React.FC<BottomNavProps> = ({
             )}
           </div>
           <span className="text-[11px] font-bold tracking-wide">Queue</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onSelectTab('nutrition')}
+          className={`flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-xl transition active:scale-95 ${
+            activeTab === 'nutrition'
+              ? 'text-emerald-400'
+              : 'text-zinc-400 hover:text-zinc-200'
+          }`}
+        >
+          <div className="relative">
+            <Utensils className="h-5 w-5" strokeWidth={activeTab === 'nutrition' ? 2.4 : 2} />
+            {pendingNutritionCount > 0 ? (
+              <span className="absolute -right-3.5 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-400 px-1 text-[10px] font-extrabold text-zinc-950">
+                {pendingNutritionCount}
+              </span>
+            ) : todayMealCount > 0 ? (
+              <span className="absolute -right-3.5 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-zinc-700 px-1 text-[10px] font-extrabold text-zinc-100">
+                {todayMealCount}
+              </span>
+            ) : null}
+          </div>
+          <span className="text-[11px] font-bold tracking-wide">Nutrition</span>
         </button>
 
         <button

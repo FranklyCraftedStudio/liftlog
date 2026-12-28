@@ -1,19 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, CloudUpload, Heart, Plus, RefreshCw } from 'lucide-react';
 import { AddExerciseSheet } from './components/AddExerciseSheet';
+import { AddMealSheet, type AddMealInitialMode } from './components/AddMealSheet';
 import { BottomNav } from './components/BottomNav';
 import { HeaderBar } from './components/HeaderBar';
 import { HeartRateModal } from './components/HeartRateModal';
+import { NutritionView } from './components/NutritionView';
 import { QueueCard } from './components/QueueCard';
 import { RestTimerBanner, type RestTimerState } from './components/RestTimerBanner';
 import { SessionLogView } from './components/SessionLogView';
 import { SettingsModal } from './components/SettingsModal';
 import { Toast } from './components/Toast';
-import { fetchQueueAndExercises, postLoggedSet } from './services/api';
+import { getTodayISO } from './config';
+import { fetchQueueAndExercises, postLoggedSet, postNutritionLog } from './services/api';
 import type {
   ActiveTab,
   AppSettings,
   LogSetPayload,
+  NutritionLogEntry,
+  NutritionLogPayload,
+  OfflineNutritionEntry,
   OfflineQueueEntry,
   QueueItem,
   SessionLogEntry,
@@ -31,12 +37,16 @@ import {
   loadCachedExercises,
   loadCachedQueue,
   loadLastSyncAt,
+  loadNutritionLog,
+  loadOfflineNutrition,
   loadOfflineQueue,
   loadSessionLog,
   loadSettings,
   saveCachedExercises,
   saveCachedQueue,
   saveLastSyncAt,
+  saveNutritionLog,
+  saveOfflineNutrition,
   saveOfflineQueue,
   saveSessionLog,
   saveSettings,
@@ -63,6 +73,12 @@ export function App() {
   const [offlineQueue, setOfflineQueue] = useState<OfflineQueueEntry[]>(() =>
     loadOfflineQueue()
   );
+  const [nutritionLog, setNutritionLog] = useState<NutritionLogEntry[]>(() =>
+    loadNutritionLog()
+  );
+  const [offlineNutrition, setOfflineNutrition] = useState<OfflineNutritionEntry[]>(() =>
+    loadOfflineNutrition()
+  );
   const [lastSyncAt, setLastSyncAt] = useState<string | null>(() => loadLastSyncAt());
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('queue');
@@ -74,6 +90,8 @@ export function App() {
   const [hasLoadedOnce, setHasLoadedOnce] = useState<boolean>(() => loadCachedQueue() !== null);
 
   const [showAddSheet, setShowAddSheet] = useState<boolean>(false);
+  const [showAddMeal, setShowAddMeal] = useState<boolean>(false);
+  const [addMealMode, setAddMealMode] = useState<AddMealInitialMode>('photo');
   const [showSettings, setShowSettings] = useState<boolean>(false);
   const [showHeartRate, setShowHeartRate] = useState<boolean>(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -142,6 +160,14 @@ export function App() {
   useEffect(() => {
     saveOfflineQueue(offlineQueue);
   }, [offlineQueue]);
+
+  useEffect(() => {
+    saveNutritionLog(nutritionLog);
+  }, [nutritionLog]);
+
+  useEffect(() => {
+    saveOfflineNutrition(offlineNutrition);
+  }, [offlineNutrition]);
 
   // Start or reset rest timer
   const startRestTimer = useCallback((seconds: number) => {
@@ -222,17 +248,18 @@ export function App() {
     }));
   }, []);
 
-  // Retry pending offline payloads
+  // Retry pending offline payloads (both workouts and nutrition logs)
   const retryOfflineQueue = useCallback(
     async (silent = false) => {
       if (retryingRef.current) return;
       const currentPending = loadOfflineQueue();
-      if (currentPending.length === 0) return;
+      const currentPendingMeals = loadOfflineNutrition();
+      if (currentPending.length === 0 && currentPendingMeals.length === 0) return;
 
       const trimmedUrl = settings.apiUrl.trim();
       if (!trimmedUrl) {
-        // Switched back to Mock Mode: resolve pending items locally as mock
         setOfflineQueue([]);
+        setOfflineNutrition([]);
         setSessionLog((prev) =>
           prev.map((entry) =>
             entry.status === 'pending'
@@ -240,7 +267,14 @@ export function App() {
               : entry
           )
         );
-        if (!silent) showToast('Resolved pending sets in Mock Mode', 'info');
+        setNutritionLog((prev) =>
+          prev.map((entry) =>
+            entry.status === 'pending'
+              ? { ...entry, status: 'mock', tab: 'Mock Mode', lastError: undefined }
+              : entry
+          )
+        );
+        if (!silent) showToast('Resolved pending logs in Mock Mode', 'info');
         return;
       }
 
@@ -252,7 +286,8 @@ export function App() {
       retryingRef.current = true;
       setIsRetryingOffline(true);
 
-      const remaining: OfflineQueueEntry[] = [];
+      const remainingSets: OfflineQueueEntry[] = [];
+      const remainingMeals: OfflineNutritionEntry[] = [];
       let syncedCount = 0;
 
       for (const item of currentPending) {
@@ -273,7 +308,7 @@ export function App() {
             )
           );
         } catch (err) {
-          remaining.push(item);
+          remainingSets.push(item);
           const msg = err instanceof Error ? err.message : 'Sync failed';
           setSessionLog((prev) =>
             prev.map((entry) =>
@@ -283,21 +318,51 @@ export function App() {
         }
       }
 
-      setOfflineQueue(remaining);
+      for (const mealItem of currentPendingMeals) {
+        try {
+          const res = await postNutritionLog(trimmedUrl, mealItem.payload);
+          syncedCount += 1;
+          setNutritionLog((prev) =>
+            prev.map((entry) =>
+              entry.localId === mealItem.localId
+                ? {
+                    ...entry,
+                    status: 'synced',
+                    tab: res.tab,
+                    row: res.row,
+                    lastError: undefined,
+                  }
+                : entry
+            )
+          );
+        } catch (err) {
+          remainingMeals.push(mealItem);
+          const msg = err instanceof Error ? err.message : 'Sync failed';
+          setNutritionLog((prev) =>
+            prev.map((entry) =>
+              entry.localId === mealItem.localId ? { ...entry, lastError: msg } : entry
+            )
+          );
+        }
+      }
+
+      setOfflineQueue(remainingSets);
+      setOfflineNutrition(remainingMeals);
       retryingRef.current = false;
       setIsRetryingOffline(false);
 
-      if (syncedCount > 0 && remaining.length === 0) {
+      const totalRemaining = remainingSets.length + remainingMeals.length;
+      if (syncedCount > 0 && totalRemaining === 0) {
         showToast(
-          `Synced ${syncedCount} pending set${syncedCount === 1 ? '' : 's'}!`,
+          `Synced ${syncedCount} pending item${syncedCount === 1 ? '' : 's'}!`,
           'success'
         );
-      } else if (syncedCount > 0 && remaining.length > 0) {
+      } else if (syncedCount > 0 && totalRemaining > 0) {
         showToast(
-          `Synced ${syncedCount}, ${remaining.length} still pending`,
+          `Synced ${syncedCount}, ${totalRemaining} still pending`,
           'warning'
         );
-      } else if (!silent && remaining.length > 0) {
+      } else if (!silent && totalRemaining > 0) {
         showToast('Sync failed — still saved offline', 'warning');
       }
     },
@@ -349,7 +414,7 @@ export function App() {
       settings.apiUrl.trim() !== '' &&
       typeof navigator !== 'undefined' &&
       navigator.onLine &&
-      loadOfflineQueue().length > 0
+      (loadOfflineQueue().length > 0 || loadOfflineNutrition().length > 0)
     ) {
       void retryOfflineQueue(false);
     }
@@ -561,13 +626,14 @@ export function App() {
 
   const handleRefresh = useCallback(() => {
     triggerHaptic(12, settings.hapticsEnabled);
-    if (offlineQueue.length > 0 && !isMockMode && isOnline) {
+    if ((offlineQueue.length > 0 || offlineNutrition.length > 0) && !isMockMode && isOnline) {
       void retryOfflineQueue(true);
     }
     void syncQueue(settings.apiUrl, true);
   }, [
     isMockMode,
     isOnline,
+    offlineNutrition.length,
     offlineQueue.length,
     retryOfflineQueue,
     settings.apiUrl,
@@ -597,13 +663,100 @@ export function App() {
     showToast('Session log cleared', 'info');
   }, [settings.hapticsEnabled, showToast]);
 
+  const handleLogMeal = useCallback(
+    (payload: NutritionLogPayload) => {
+      unlockAudio();
+      playLogConfirmCue(settings.soundEnabled, settings.hapticsEnabled);
+
+      const localId = makeLocalId();
+      const mock = settings.apiUrl.trim() === '';
+      const initialEntry: NutritionLogEntry = {
+        localId,
+        loggedAt: new Date().toISOString(),
+        payload,
+        status: mock ? 'mock' : 'pending',
+        tab: mock ? 'Mock Mode' : undefined,
+      };
+      setNutritionLog((prev) => [initialEntry, ...prev]);
+
+      if (mock) {
+        showToast(`Logged ${payload.calories} kcal (Mock Mode)`, 'success');
+        return;
+      }
+
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setOfflineNutrition((prev) => [
+          ...prev,
+          { localId, queuedAt: new Date().toISOString(), payload },
+        ]);
+        showToast('Offline — meal saved locally to retry', 'warning');
+        return;
+      }
+
+      showToast(`Logging ${payload.name}...`, 'info');
+      void postNutritionLog(settings.apiUrl, payload)
+        .then((res) => {
+          setNutritionLog((prev) =>
+            prev.map((entry) =>
+              entry.localId === localId
+                ? {
+                    ...entry,
+                    status: 'synced',
+                    tab: res.tab,
+                    row: res.row,
+                    lastError: undefined,
+                  }
+                : entry
+            )
+          );
+          showToast(
+            res.tab ? `Logged to ${res.tab}` : `Logged ${payload.calories} kcal`,
+            'success'
+          );
+        })
+        .catch((err) => {
+          const msg = err instanceof Error ? err.message : 'Network error';
+          setOfflineNutrition((prev) => [
+            ...prev,
+            { localId, queuedAt: new Date().toISOString(), payload },
+          ]);
+          setNutritionLog((prev) =>
+            prev.map((entry) =>
+              entry.localId === localId
+                ? { ...entry, status: 'pending', lastError: msg }
+                : entry
+            )
+          );
+          showToast('Meal sync failed — update Apps Script or retry later', 'warning');
+        });
+    },
+    [settings.apiUrl, settings.hapticsEnabled, settings.soundEnabled, showToast]
+  );
+
+  const handleDeleteNutritionEntry = useCallback(
+    (localId: string) => {
+      triggerHaptic(12, settings.hapticsEnabled);
+      setNutritionLog((prev) => prev.filter((e) => e.localId !== localId));
+      setOfflineNutrition((prev) => prev.filter((e) => e.localId !== localId));
+      showToast('Removed from local meal log', 'info');
+    },
+    [settings.hapticsEnabled, showToast]
+  );
+
+  const todayMealCount = useMemo(() => {
+    const today = getTodayISO();
+    return nutritionLog.filter((e) => e.payload.date === today).length;
+  }, [nutritionLog]);
+
+  const totalPendingCount = offlineQueue.length + offlineNutrition.length;
+
   return (
     <div className="flex h-[100dvh] w-full flex-col overflow-hidden bg-zinc-950 text-zinc-50">
       <HeaderBar
         isMockMode={isMockMode}
         isOnline={isOnline}
         isSyncing={isSyncing}
-        pendingCount={offlineQueue.length}
+        pendingCount={totalPendingCount}
         hrStatus={hrStatus}
         currentBpm={currentBpm}
         onRefresh={handleRefresh}
@@ -731,6 +884,21 @@ export function App() {
                 ))
               )}
             </div>
+          ) : activeTab === 'nutrition' ? (
+            <NutritionView
+              entries={nutritionLog}
+              calorieTarget={settings.calorieTarget}
+              proteinTarget={settings.proteinTarget}
+              pendingCount={offlineNutrition.length}
+              isRetrying={isRetryingOffline}
+              onOpenAddMeal={(m) => {
+                triggerHaptic(10, settings.hapticsEnabled);
+                setAddMealMode(m);
+                setShowAddMeal(true);
+              }}
+              onRetryOffline={() => void retryOfflineQueue(false)}
+              onDeleteEntry={handleDeleteNutritionEntry}
+            />
           ) : (
             <SessionLogView
               entries={sessionLog}
@@ -777,6 +945,8 @@ export function App() {
       <BottomNav
         activeTab={activeTab}
         queueCount={queue.length}
+        todayMealCount={todayMealCount}
+        pendingNutritionCount={offlineNutrition.length}
         sessionCount={sessionLog.length}
         pendingCount={offlineQueue.length}
         onSelectTab={(tab) => {
@@ -794,10 +964,20 @@ export function App() {
         onLogExercise={(payload) => handleLogSet(payload)}
       />
 
+      <AddMealSheet
+        open={showAddMeal}
+        initialMode={addMealMode}
+        geminiApiKey={settings.geminiApiKey}
+        hapticsEnabled={settings.hapticsEnabled}
+        onClose={() => setShowAddMeal(false)}
+        onOpenSettings={() => setShowSettings(true)}
+        onLogMeal={handleLogMeal}
+      />
+
       <SettingsModal
         open={showSettings}
         settings={settings}
-        pendingCount={offlineQueue.length}
+        pendingCount={totalPendingCount}
         lastSyncAt={lastSyncAt}
         onClose={() => setShowSettings(false)}
         onSave={handleSaveSettings}

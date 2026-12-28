@@ -13,6 +13,7 @@
 
 const QUEUE_SHEET_NAME = 'Active_Queue';
 const LIFT_HISTORY_SHEET_NAME = 'Lift History';
+const NUTRITION_SHEET_NAME = 'Nutrition_Log';
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 function doGet() {
@@ -39,6 +40,11 @@ function doPost(e) {
   try {
     const rawBody = e && e.postData && e.postData.contents ? e.postData.contents : '{}';
     const payload = JSON.parse(rawBody);
+
+    // Route Nutrition / Calorie logs to the Nutrition_Log tab
+    if (String(payload.type || '').toLowerCase() === 'nutrition') {
+      return handleNutritionPost_(payload);
+    }
 
     const exercise = String(payload.exercise || '').trim();
     if (!exercise) {
@@ -257,4 +263,66 @@ function jsonResponse_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(
     ContentService.MimeType.JSON
   );
+}
+
+function handleNutritionPost_(payload) {
+  const name = String(payload.name || '').trim();
+  if (!name) {
+    return jsonResponse_({ ok: false, error: 'Missing required field: name' });
+  }
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const tz = ss.getSpreadsheetTimeZone();
+  let sheet = ss.getSheetByName(NUTRITION_SHEET_NAME);
+
+  if (!sheet) {
+    sheet = ss.insertSheet(NUTRITION_SHEET_NAME);
+    const headers = [
+      'Date',
+      'Time',
+      'Meal',
+      'Food',
+      'Calories',
+      'Protein (g)',
+      'Carbs (g)',
+      'Fat (g)',
+      'Portion',
+      'Source',
+      'Notes',
+    ];
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+    sheet
+      .getRange(1, 1, 1, headers.length)
+      .setFontWeight('bold')
+      .setBackground('#3c5e8f')
+      .setFontColor('#ffffff');
+    sheet.setFrozenRows(1);
+  }
+
+  const dateStr =
+    String(payload.date || '').trim() || Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+  const dateObj = parseIsoDateLocal_(dateStr);
+  const timeStr =
+    String(payload.time || '').trim() || Utilities.formatDate(new Date(), tz, 'h:mm a');
+
+  const nextRow = Math.max(2, sheet.getLastRow() + 1);
+  sheet.getRange(nextRow, 1, 1, 11).setValues([
+    [
+      dateObj,
+      timeStr,
+      String(payload.meal || 'Snack').trim(),
+      name,
+      Number(payload.calories) || 0,
+      Number(payload.protein) || 0,
+      Number(payload.carbs) || 0,
+      Number(payload.fat) || 0,
+      String(payload.servingLabel || '1 serving').trim(),
+      String(payload.source || 'manual').trim(),
+      String(payload.notes || '').trim(),
+    ],
+  ]);
+  sheet.getRange(nextRow, 1).setNumberFormat('yyyy-mm-dd');
+
+  SpreadsheetApp.flush();
+  return jsonResponse_({ ok: true, tab: NUTRITION_SHEET_NAME, row: nextRow });
 }

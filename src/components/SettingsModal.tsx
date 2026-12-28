@@ -1,5 +1,16 @@
 import React, { useEffect, useState } from 'react';
-import { Bell, Check, Link2, Smartphone, Volume2, X } from 'lucide-react';
+import {
+  Bell,
+  Check,
+  Eye,
+  EyeOff,
+  Flame,
+  KeyRound,
+  Link2,
+  Smartphone,
+  Volume2,
+  X,
+} from 'lucide-react';
 import { DEFAULT_API_URL, REST_PRESETS } from '../config';
 import type { AppSettings } from '../types';
 import { playRestCompleteCue, triggerHaptic, unlockAudio } from '../utils/feedback';
@@ -22,6 +33,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSave,
 }) => {
   const [apiUrl, setApiUrl] = useState(settings.apiUrl);
+  const [geminiApiKey, setGeminiApiKey] = useState(settings.geminiApiKey);
+  const [showGeminiKey, setShowGeminiKey] = useState(false);
+  const [calorieTarget, setCalorieTarget] = useState(settings.calorieTarget);
+  const [proteinTarget, setProteinTarget] = useState(settings.proteinTarget);
   const [defaultRestSeconds, setDefaultRestSeconds] = useState(settings.defaultRestSeconds);
   const [soundEnabled, setSoundEnabled] = useState(settings.soundEnabled);
   const [hapticsEnabled, setHapticsEnabled] = useState(settings.hapticsEnabled);
@@ -29,6 +44,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   useEffect(() => {
     if (open) {
       setApiUrl(settings.apiUrl);
+      setGeminiApiKey(settings.geminiApiKey);
+      setCalorieTarget(settings.calorieTarget);
+      setProteinTarget(settings.proteinTarget);
       setDefaultRestSeconds(settings.defaultRestSeconds);
       setSoundEnabled(settings.soundEnabled);
       setHapticsEnabled(settings.hapticsEnabled);
@@ -43,6 +61,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     e.preventDefault();
     onSave({
       apiUrl: apiUrl.trim(),
+      geminiApiKey: geminiApiKey.trim(),
+      calorieTarget: Math.max(500, Math.round(calorieTarget || 2200)),
+      proteinTarget: Math.max(20, Math.round(proteinTarget || 150)),
       defaultRestSeconds,
       soundEnabled,
       hapticsEnabled,
@@ -68,7 +89,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div>
               <h2 className="text-lg font-extrabold tracking-tight text-white">Settings</h2>
               <p className="text-xs text-zinc-400">
-                Google Sheets sync &amp; rest timer preferences
+                Google Sheets sync, Nutrition AI &amp; rest timer
               </p>
             </div>
             <button
@@ -132,12 +153,113 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               ) : null}
             </div>
             <p className="mt-1.5 text-xs leading-relaxed text-zinc-500">
-              Leave empty to stay in Mock Mode. POST requests automatically use{' '}
-              <code className="rounded bg-zinc-800 px-1 py-0.5 text-[11px] text-zinc-300">
-                text/plain;charset=utf-8
-              </code>{' '}
-              to avoid CORS preflight issues with Google Apps Script.
+              Stored privately in your phone&apos;s local storage. Leave empty for Mock Mode.
             </p>
+          </div>
+
+          {/* Gemini API Key for Food Photo & Meal Description AI */}
+          <div>
+            <div className="mb-1.5 flex items-center justify-between">
+              <label
+                htmlFor="gemini-key-input"
+                className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400"
+              >
+                <KeyRound className="h-3.5 w-3.5 text-emerald-400" />
+                <span>Gemini API Key (Food Photo &amp; Text AI)</span>
+              </label>
+              <a
+                href="https://aistudio.google.com/apikey"
+                target="_blank"
+                rel="noreferrer"
+                className="text-[11px] font-semibold text-emerald-400 underline underline-offset-2"
+              >
+                Get Free Key
+              </a>
+            </div>
+
+            <div className="flex gap-2">
+              <div className="relative min-w-0 flex-1">
+                <input
+                  id="gemini-key-input"
+                  type={showGeminiKey ? 'text' : 'password'}
+                  autoComplete="off"
+                  value={geminiApiKey}
+                  onChange={(e) => setGeminiApiKey(e.target.value)}
+                  placeholder="AIza..."
+                  className="min-h-[48px] w-full rounded-xl border border-zinc-700 bg-zinc-950 pl-3.5 pr-11 text-sm text-white placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowGeminiKey((v) => !v)}
+                  aria-label={showGeminiKey ? 'Hide API key' : 'Show API key'}
+                  className="absolute right-1.5 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-zinc-400 hover:text-white"
+                >
+                  {showGeminiKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+              {geminiApiKey && (
+                <button
+                  type="button"
+                  onClick={() => setGeminiApiKey('')}
+                  className="min-h-[48px] shrink-0 rounded-xl border border-zinc-700 bg-zinc-800 px-3 text-xs font-bold text-zinc-200 transition active:scale-95"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            <p className="mt-1.5 text-xs leading-relaxed text-zinc-500">
+              Stays on your device only. Powers Photo AI &amp; Describe Meal (Barcode scanning is
+              always free without a key).
+            </p>
+          </div>
+
+          {/* Daily Nutrition Targets */}
+          <div>
+            <span className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+              <Flame className="h-3.5 w-3.5 text-emerald-400" />
+              <span>Daily Nutrition Targets</span>
+            </span>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-2.5">
+                <label
+                  htmlFor="cal-target"
+                  className="block text-[10px] font-bold uppercase tracking-wider text-zinc-400"
+                >
+                  Calories (kcal)
+                </label>
+                <input
+                  id="cal-target"
+                  type="number"
+                  inputMode="numeric"
+                  min={500}
+                  max={8000}
+                  step={50}
+                  value={calorieTarget}
+                  onChange={(e) => setCalorieTarget(Number(e.target.value) || 0)}
+                  className="mt-0.5 w-full bg-transparent text-xl font-extrabold tabular-nums text-white outline-none"
+                />
+              </div>
+
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-2.5">
+                <label
+                  htmlFor="pro-target"
+                  className="block text-[10px] font-bold uppercase tracking-wider text-emerald-400"
+                >
+                  Protein (g)
+                </label>
+                <input
+                  id="pro-target"
+                  type="number"
+                  inputMode="numeric"
+                  min={20}
+                  max={500}
+                  step={5}
+                  value={proteinTarget}
+                  onChange={(e) => setProteinTarget(Number(e.target.value) || 0)}
+                  className="mt-0.5 w-full bg-transparent text-xl font-extrabold tabular-nums text-emerald-300 outline-none"
+                />
+              </div>
+            </div>
           </div>
 
           {/* Default Rest Timer */}
@@ -235,7 +357,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {/* Sync Status Info */}
           <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/60 px-3.5 py-2.5 text-xs text-zinc-400">
             <div className="flex justify-between py-0.5">
-              <span>Offline Pending Queue</span>
+              <span>Offline Pending Items</span>
               <span className="font-semibold text-zinc-200">{pendingCount}</span>
             </div>
             <div className="flex justify-between py-0.5">

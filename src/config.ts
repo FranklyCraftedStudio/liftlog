@@ -4,6 +4,12 @@ export const DEFAULT_API_URL = '';
 
 export const DEFAULT_REST_SECONDS = 90;
 
+export const DEFAULT_CALORIE_TARGET = 2200;
+
+export const DEFAULT_PROTEIN_TARGET = 150;
+
+export const MEAL_CATEGORIES = ['Breakfast', 'Lunch', 'Dinner', 'Snack'] as const;
+
 export const REST_PRESETS = [
   { label: '60s', seconds: 60 },
   { label: '90s', seconds: 90 },
@@ -30,6 +36,9 @@ export const MUSCLE_GROUPS = [
 
 export const DEFAULT_SETTINGS: AppSettings = {
   apiUrl: DEFAULT_API_URL,
+  geminiApiKey: '',
+  calorieTarget: DEFAULT_CALORIE_TARGET,
+  proteinTarget: DEFAULT_PROTEIN_TARGET,
   defaultRestSeconds: DEFAULT_REST_SECONDS,
   soundEnabled: true,
   hapticsEnabled: true,
@@ -41,6 +50,8 @@ export const STORAGE_KEYS = {
   exercisesCache: 'liftlog_exercises_cache_v1',
   sessionLog: 'liftlog_session_log_v1',
   offlineQueue: 'liftlog_offline_queue_v1',
+  nutritionLog: 'liftlog_nutrition_log_v1',
+  offlineNutrition: 'liftlog_offline_nutrition_v1',
   lastSyncAt: 'liftlog_last_sync_v1',
 } as const;
 

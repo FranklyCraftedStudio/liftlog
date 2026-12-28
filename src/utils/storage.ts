@@ -1,6 +1,8 @@
 import { DEFAULT_SETTINGS, MOCK_EXERCISES, STORAGE_KEYS } from '../config';
 import type {
   AppSettings,
+  NutritionLogEntry,
+  OfflineNutritionEntry,
   OfflineQueueEntry,
   QueueItem,
   SessionLogEntry,
@@ -28,6 +30,18 @@ export function loadSettings(): AppSettings {
   const saved = readJSON<Partial<AppSettings>>(STORAGE_KEYS.settings, {});
   return {
     apiUrl: typeof saved.apiUrl === 'string' ? saved.apiUrl : DEFAULT_SETTINGS.apiUrl,
+    geminiApiKey:
+      typeof saved.geminiApiKey === 'string'
+        ? saved.geminiApiKey
+        : DEFAULT_SETTINGS.geminiApiKey,
+    calorieTarget:
+      typeof saved.calorieTarget === 'number' && saved.calorieTarget >= 500
+        ? Math.round(saved.calorieTarget)
+        : DEFAULT_SETTINGS.calorieTarget,
+    proteinTarget:
+      typeof saved.proteinTarget === 'number' && saved.proteinTarget >= 20
+        ? Math.round(saved.proteinTarget)
+        : DEFAULT_SETTINGS.proteinTarget,
     defaultRestSeconds:
       typeof saved.defaultRestSeconds === 'number' && saved.defaultRestSeconds >= 15
         ? saved.defaultRestSeconds
@@ -78,6 +92,22 @@ export function loadOfflineQueue(): OfflineQueueEntry[] {
 
 export function saveOfflineQueue(entries: OfflineQueueEntry[]): void {
   writeJSON(STORAGE_KEYS.offlineQueue, entries);
+}
+
+export function loadNutritionLog(): NutritionLogEntry[] {
+  return readJSON<NutritionLogEntry[]>(STORAGE_KEYS.nutritionLog, []);
+}
+
+export function saveNutritionLog(entries: NutritionLogEntry[]): void {
+  writeJSON(STORAGE_KEYS.nutritionLog, entries);
+}
+
+export function loadOfflineNutrition(): OfflineNutritionEntry[] {
+  return readJSON<OfflineNutritionEntry[]>(STORAGE_KEYS.offlineNutrition, []);
+}
+
+export function saveOfflineNutrition(entries: OfflineNutritionEntry[]): void {
+  writeJSON(STORAGE_KEYS.offlineNutrition, entries);
 }
 
 export function loadLastSyncAt(): string | null {
