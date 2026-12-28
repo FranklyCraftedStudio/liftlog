@@ -27,6 +27,7 @@ import type {
   ActivityBurnEntry,
   ActivityBurnPayload,
   AppSettings,
+  BarcodeProduct,
   LogSetPayload,
   NutritionLogEntry,
   NutritionLogPayload,
@@ -71,6 +72,7 @@ import {
   saveCachedExercises,
   saveCachedQueue,
   saveCachedStats,
+  saveCustomBarcodeProduct,
   saveLastSyncAt,
   saveNutritionLog,
   saveOfflineNutrition,
@@ -897,6 +899,17 @@ export function App() {
     [handleLogMeal]
   );
 
+  const handleSaveCustomBarcode = useCallback(
+    (customProd: BarcodeProduct, showToastNotification = true) => {
+      triggerHaptic(12, settings.hapticsEnabled);
+      saveCustomBarcodeProduct(customProd);
+      if (showToastNotification) {
+        showToast(`Saved nutrition for barcode ${customProd.barcode}`, 'success');
+      }
+    },
+    [settings.hapticsEnabled, showToast]
+  );
+
   const handleCopyRecap = useCallback(
     (text: string) => {
       if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -1526,6 +1539,7 @@ export function App() {
         onOpenSettings={() => setShowSettings(true)}
         onLogMeal={handleLogMeal}
         onSaveMeal={handleSaveMeal}
+        onSaveCustomBarcode={handleSaveCustomBarcode}
         onQuickLogSavedMeal={handleQuickLogSavedMeal}
         onDeleteSavedMeal={handleDeleteSavedMeal}
       />

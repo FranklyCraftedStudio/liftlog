@@ -1,4 +1,5 @@
 import type { AiNutritionEstimate, BarcodeProduct } from '../types';
+import { loadCustomBarcodes } from '../utils/storage';
 
 const GEMINI_MODEL = 'gemini-2.5-flash';
 
@@ -12,13 +13,20 @@ function round1(n: number): number {
 }
 
 /**
- * Look up a food barcode (UPC / EAN) using the free Open Food Facts v2 API.
- * Requires zero API keys and supports serving & gram scaling.
+ * Look up a food barcode (UPC / EAN) checking user-saved custom barcodes first,
+ * then falling back to the free Open Food Facts v2 API.
+ * Returns `null` when the barcode is not found so the user can enter and save custom macros.
  */
-export async function lookupBarcode(rawBarcode: string): Promise<BarcodeProduct> {
+export async function lookupBarcode(rawBarcode: string): Promise<BarcodeProduct | null> {
   const barcode = rawBarcode.replace(/\D/g, '');
   if (barcode.length < 6) {
     throw new Error('Please enter or scan a valid barcode (at least 6 digits).');
+  }
+
+  // 1. Check user-saved custom barcode memory first (instant & offline-capable)
+  const customSaved = loadCustomBarcodes()[barcode];
+  if (customSaved) {
+    return customSaved;
   }
 
   const controller = new AbortController();
@@ -30,6 +38,9 @@ export async function lookupBarcode(rawBarcode: string): Promise<BarcodeProduct>
     )}.json?fields=product_name,brands,serving_size,serving_quantity,nutriments`;
 
     const res = await fetch(url, { signal: controller.signal });
+    if (res.status === 404) {
+      return null;
+    }
     if (!res.ok) {
       throw new Error(`Food database returned HTTP ${res.status}.`);
     }
@@ -46,11 +57,23 @@ export async function lookupBarcode(rawBarcode: string): Promise<BarcodeProduct>
     };
 
     if (data.status !== 1 || !data.product) {
-      throw new Error(`Barcode ${barcode} wasn't found in Open Food Facts. Try Describe Meal or Photo AI instead.`);
+      return null;
     }
 
     const p = data.product;
     const nutr = p.nutriments ?? {};
+
+    const hasAnyNutrientField =
+      nutr['energy-kcal_100g'] !== undefined ||
+      nutr['energy-kj_100g'] !== undefined ||
+      nutr['energy-kcal'] !== undefined ||
+      nutr['energy-kcal_serving'] !== undefined ||
+      nutr['proteins_100g'] !== undefined ||
+      nutr['proteins_serving'] !== undefined ||
+      nutr['carbohydrates_100g'] !== undefined ||
+      nutr['carbohydrates_serving'] !== undefined ||
+      nutr['fat_100g'] !== undefined ||
+      nutr['fat_serving'] !== undefined;
 
     const kcal100 =
       toNum(nutr['energy-kcal_100g']) ||
@@ -90,6 +113,19 @@ export async function lookupBarcode(rawBarcode: string): Promise<BarcodeProduct>
       };
     }
 
+    const allZero =
+      per100g.calories === 0 &&
+      per100g.protein === 0 &&
+      per100g.carbs === 0 &&
+      per100g.fat === 0 &&
+      (!perServing ||
+        (perServing.calories === 0 &&
+          perServing.protein === 0 &&
+          perServing.carbs === 0 &&
+          perServing.fat === 0));
+
+    const missingNutrition = !hasAnyNutrientField || (allZero && nutr['energy-kcal_100g'] === undefined && nutr['energy-kcal_serving'] === undefined);
+
     const name = (p.product_name || '').trim() || `Packaged Food (${barcode})`;
     const brand = (p.brands || '').trim() || undefined;
     const servingSizeLabel =
@@ -103,10 +139,53 @@ export async function lookupBarcode(rawBarcode: string): Promise<BarcodeProduct>
       servingGrams,
       per100g,
       perServing,
+      missingNutrition,
     };
   } finally {
     window.clearTimeout(timeout);
   }
+}
+
+export function buildCustomBarcodeProduct(params: {
+  barcode: string;
+  name: string;
+  servingLabel: string;
+  calories: number;
+  protein: number;
+  carbs: number;
+  fat: number;
+}): BarcodeProduct {
+  const cleanServing = params.servingLabel.trim() || '1 serving';
+  const gramMatch = cleanServing.match(/(\d+(?:\.\d+)?)\s*g\b/i);
+  const parsedGrams = gramMatch ? Number(gramMatch[1]) : 0;
+  const servingGrams = parsedGrams > 0 ? round1(parsedGrams) : null;
+
+  const perServing = {
+    calories: Math.max(0, Math.round(params.calories)),
+    protein: round1(Math.max(0, params.protein)),
+    carbs: round1(Math.max(0, params.carbs)),
+    fat: round1(Math.max(0, params.fat)),
+  };
+
+  const per100g =
+    servingGrams && servingGrams > 0
+      ? {
+          calories: Math.round((perServing.calories / servingGrams) * 100),
+          protein: round1((perServing.protein / servingGrams) * 100),
+          carbs: round1((perServing.carbs / servingGrams) * 100),
+          fat: round1((perServing.fat / servingGrams) * 100),
+        }
+      : { ...perServing };
+
+  return {
+    barcode: params.barcode,
+    name: params.name.trim(),
+    servingSizeLabel: cleanServing,
+    servingGrams,
+    per100g,
+    perServing,
+    isCustom: true,
+  };
 }
 
 /**

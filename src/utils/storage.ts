@@ -2,6 +2,7 @@ import { DEFAULT_SETTINGS, MOCK_EXERCISES, STORAGE_KEYS } from '../config';
 import type {
   ActivityBurnEntry,
   AppSettings,
+  BarcodeProduct,
   NutritionLogEntry,
   OfflineNutritionEntry,
   OfflineQueueEntry,
@@ -121,6 +122,16 @@ export function loadSavedMeals(): SavedMeal[] {
 
 export function saveSavedMeals(meals: SavedMeal[]): void {
   writeJSON(STORAGE_KEYS.savedMeals, meals);
+}
+
+export function loadCustomBarcodes(): Record<string, BarcodeProduct> {
+  return readJSON<Record<string, BarcodeProduct>>(STORAGE_KEYS.customBarcodes, {});
+}
+
+export function saveCustomBarcodeProduct(product: BarcodeProduct): void {
+  const existing = loadCustomBarcodes();
+  existing[product.barcode] = product;
+  writeJSON(STORAGE_KEYS.customBarcodes, existing);
 }
 
 export function loadCachedStats(): WeeklyStatsData | null {

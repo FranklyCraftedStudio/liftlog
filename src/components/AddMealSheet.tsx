@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { getTodayISO, MEAL_CATEGORIES } from '../config';
 import {
+  buildCustomBarcodeProduct,
   compressFoodImage,
   estimateNutritionFromPhoto,
   estimateNutritionFromText,
@@ -43,6 +44,7 @@ interface AddMealSheetProps {
   onOpenSettings: () => void;
   onLogMeal: (payload: NutritionLogPayload) => void;
   onSaveMeal: (mealData: Omit<SavedMeal, 'id' | 'createdAt' | 'useCount'>) => void;
+  onSaveCustomBarcode: (product: BarcodeProduct, showToastNotification?: boolean) => void;
   onQuickLogSavedMeal: (saved: SavedMeal) => void;
   onDeleteSavedMeal: (id: string) => void;
 }
@@ -72,6 +74,7 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
   onOpenSettings,
   onLogMeal,
   onSaveMeal,
+  onSaveCustomBarcode,
   onQuickLogSavedMeal,
   onDeleteSavedMeal,
 }) => {
@@ -93,6 +96,9 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
   const [showScanner, setShowScanner] = useState(false);
   const [barcodeInput, setBarcodeInput] = useState('');
   const [product, setProduct] = useState<BarcodeProduct | null>(null);
+  const [activeBarcode, setActiveBarcode] = useState<string | null>(null);
+  const [rememberBarcode, setRememberBarcode] = useState(false);
+  const [customBarcodeNotice, setCustomBarcodeNotice] = useState<string | null>(null);
   const [scaleUnit, setScaleUnit] = useState<'servings' | 'grams'>('servings');
   const [servingsCount, setServingsCount] = useState<number>(1);
   const [gramsCount, setGramsCount] = useState<number>(100);
@@ -118,6 +124,10 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
       setMeal(getDefaultMealByHour());
       setSaveToMemory(false);
       setErrorMsg(null);
+      setCustomBarcodeNotice(null);
+      setShowScanner(initialMode === 'barcode');
+    } else {
+      setShowScanner(false);
     }
   }, [open, initialMode]);
 
@@ -173,6 +183,9 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
         setConfidence(est.confidence);
         setSource('photo');
         setProduct(null);
+        setActiveBarcode(null);
+        setRememberBarcode(false);
+        setCustomBarcodeNotice(null);
         triggerHaptic(20, hapticsEnabled);
       }
     } catch (err) {
@@ -227,6 +240,9 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
       setConfidence(est.confidence);
       setSource('text');
       setProduct(null);
+      setActiveBarcode(null);
+      setRememberBarcode(false);
+      setCustomBarcodeNotice(null);
       triggerHaptic(20, hapticsEnabled);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Meal estimation failed.');
@@ -237,13 +253,65 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
 
   const handleLookupBarcode = async (code: string) => {
     setShowScanner(false);
-    setBarcodeInput(code);
+    const digits = code.replace(/\D/g, '');
+    setBarcodeInput(digits || code);
     setErrorMsg(null);
+    setCustomBarcodeNotice(null);
+
+    if (digits.length < 6) {
+      setErrorMsg('Please enter or scan a valid barcode (at least 6 digits).');
+      return;
+    }
+
     setIsBusy(true);
     try {
-      const found = await lookupBarcode(code);
+      const found = await lookupBarcode(digits);
+
+      if (!found) {
+        setProduct(null);
+        setActiveBarcode(digits);
+        setRememberBarcode(true);
+        setSource('barcode');
+        setConfidence(null);
+        setCalories(0);
+        setProtein(0);
+        setCarbs(0);
+        setFat(0);
+        setServingLabel('1 serving');
+        setNotes(`Barcode ${digits}`);
+        setCustomBarcodeNotice(
+          `No nutrient data found for barcode ${digits}. Enter the nutrition facts below — LiftLog will save them for future scans.`
+        );
+        triggerHaptic(20, hapticsEnabled);
+        return;
+      }
+
+      const fullName = found.brand ? `${found.brand} ${found.name}` : found.name;
+
+      if (found.missingNutrition) {
+        setProduct(null);
+        setActiveBarcode(found.barcode);
+        setRememberBarcode(true);
+        setName(fullName);
+        setCalories(0);
+        setProtein(0);
+        setCarbs(0);
+        setFat(0);
+        setServingLabel(found.servingSizeLabel || '1 serving');
+        setNotes(`Barcode ${found.barcode}`);
+        setSource('barcode');
+        setConfidence(null);
+        setCustomBarcodeNotice(
+          `Found "${fullName}", but its nutrient data is missing. Enter the nutrition facts below to save them to barcode ${found.barcode}.`
+        );
+        triggerHaptic(20, hapticsEnabled);
+        return;
+      }
+
       setProduct(found);
-      setName(found.brand ? `${found.brand} ${found.name}` : found.name);
+      setActiveBarcode(found.barcode);
+      setRememberBarcode(false);
+      setName(fullName);
       setNotes(`Barcode ${found.barcode}`);
       setSource('barcode');
       setConfidence('high');
@@ -257,7 +325,18 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
       }
       triggerHaptic(20, hapticsEnabled);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Barcode lookup failed.');
+      // Even if offline or Open Food Facts fails, let the user enter and save custom barcode macros
+      setProduct(null);
+      setActiveBarcode(digits);
+      setRememberBarcode(true);
+      setSource('barcode');
+      setConfidence(null);
+      setNotes(`Barcode ${digits}`);
+      setCustomBarcodeNotice(
+        `Could not fetch online data for barcode ${digits} (${
+          err instanceof Error ? err.message : 'lookup failed'
+        }). Enter nutrition below to save it locally for future scans.`
+      );
     } finally {
       setIsBusy(false);
     }
@@ -276,6 +355,9 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
     setPhotoData(null);
     setPhotoHint('');
     setProduct(null);
+    setActiveBarcode(null);
+    setRememberBarcode(false);
+    setCustomBarcodeNotice(null);
     setBarcodeInput('');
     setConfidence(null);
     setSaveToMemory(false);
@@ -284,16 +366,42 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
   const handleSaveOnly = () => {
     const cleanName = name.trim();
     if (!cleanName) return;
-    onSaveMeal({
-      name: cleanName,
-      meal,
-      calories: Math.max(0, Math.round(calories)),
-      protein: Math.max(0, Math.round(protein)),
-      carbs: Math.max(0, Math.round(carbs)),
-      fat: Math.max(0, Math.round(fat)),
-      servingLabel: servingLabel.trim() || '1 serving',
-      notes: notes.trim(),
-    });
+
+    const cleanCal = Math.max(0, Math.round(calories));
+    const cleanPro = Math.max(0, Math.round(protein));
+    const cleanCarbs = Math.max(0, Math.round(carbs));
+    const cleanFat = Math.max(0, Math.round(fat));
+    const cleanServing = servingLabel.trim() || '1 serving';
+    const cleanNotes = notes.trim();
+
+    const savingCustomBarcode = Boolean(activeBarcode && rememberBarcode);
+
+    if (savingCustomBarcode && activeBarcode) {
+      const customProd = buildCustomBarcodeProduct({
+        barcode: activeBarcode,
+        name: cleanName,
+        servingLabel: cleanServing,
+        calories: cleanCal,
+        protein: cleanPro,
+        carbs: cleanCarbs,
+        fat: cleanFat,
+      });
+      onSaveCustomBarcode(customProd, !saveToMemory);
+    }
+
+    if (!savingCustomBarcode || saveToMemory) {
+      onSaveMeal({
+        name: cleanName,
+        meal,
+        calories: cleanCal,
+        protein: cleanPro,
+        carbs: cleanCarbs,
+        fat: cleanFat,
+        servingLabel: cleanServing,
+        notes: cleanNotes,
+      });
+    }
+
     resetTransientFields();
     onClose();
   };
@@ -309,6 +417,19 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
     const cleanFat = Math.max(0, Math.round(fat));
     const cleanServing = servingLabel.trim() || '1 serving';
     const cleanNotes = notes.trim();
+
+    if (activeBarcode && rememberBarcode) {
+      const customProd = buildCustomBarcodeProduct({
+        barcode: activeBarcode,
+        name: cleanName,
+        servingLabel: cleanServing,
+        calories: cleanCal,
+        protein: cleanPro,
+        carbs: cleanCarbs,
+        fat: cleanFat,
+      });
+      onSaveCustomBarcode(customProd, false);
+    }
 
     if (saveToMemory) {
       onSaveMeal({
@@ -335,7 +456,7 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
       fat: cleanFat,
       servingLabel: cleanServing,
       source,
-      barcode: product?.barcode,
+      barcode: activeBarcode ?? product?.barcode,
       notes: cleanNotes,
     };
 
@@ -400,6 +521,12 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                       if (t.id === 'manual') {
                         setSource('manual');
                         setProduct(null);
+                        setActiveBarcode(null);
+                        setRememberBarcode(false);
+                        setCustomBarcodeNotice(null);
+                      } else if (t.id === 'barcode') {
+                        setSource('barcode');
+                        setShowScanner(true);
                       }
                     }}
                     className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl border text-[11px] font-bold transition active:scale-95 ${
@@ -697,42 +824,80 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                   </button>
                 </div>
 
+                {/* Custom Barcode Prompt Banner when barcode has no nutrient data */}
+                {customBarcodeNotice && (
+                  <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-2.5 text-xs leading-relaxed text-emerald-200">
+                    {customBarcodeNotice}
+                  </div>
+                )}
+
                 {/* Portion Scaler when a Barcode Product is Loaded */}
                 {product && (
                   <div className="space-y-3 rounded-xl border border-emerald-500/30 bg-zinc-900/90 p-3">
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0">
-                        <p className="truncate text-sm font-bold text-white">{product.name}</p>
+                        <div className="flex items-center gap-1.5">
+                          <p className="truncate text-sm font-bold text-white">{product.name}</p>
+                          {product.isCustom && (
+                            <span className="shrink-0 rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300">
+                              Saved
+                            </span>
+                          )}
+                        </div>
                         <p className="text-[11px] text-zinc-400">
                           {product.brand ? `${product.brand} · ` : ''}1 serving ={' '}
                           {product.servingSizeLabel}
                         </p>
                       </div>
-                      <div className="flex shrink-0 rounded-lg border border-zinc-800 bg-zinc-950 p-0.5">
-                        {product.perServing && (
-                          <button
-                            type="button"
-                            onClick={() => setScaleUnit('servings')}
-                            className={`rounded-md px-2.5 py-1 text-[11px] font-bold ${
-                              scaleUnit === 'servings'
-                                ? 'bg-emerald-500 text-zinc-950'
-                                : 'text-zinc-400'
-                            }`}
-                          >
-                            Servings
-                          </button>
-                        )}
+                      <div className="flex shrink-0 items-center gap-1.5">
                         <button
                           type="button"
-                          onClick={() => setScaleUnit('grams')}
-                          className={`rounded-md px-2.5 py-1 text-[11px] font-bold ${
-                            scaleUnit === 'grams'
-                              ? 'bg-emerald-500 text-zinc-950'
-                              : 'text-zinc-400'
-                          }`}
+                          onClick={() => {
+                            const base = product.perServing ?? product.per100g;
+                            setCalories(Math.round(base.calories));
+                            setProtein(Math.round(base.protein));
+                            setCarbs(Math.round(base.carbs));
+                            setFat(Math.round(base.fat));
+                            setServingLabel(product.servingSizeLabel || '1 serving');
+                            setActiveBarcode(product.barcode);
+                            setRememberBarcode(true);
+                            setProduct(null);
+                            setCustomBarcodeNotice(
+                              `Editing saved nutrition for barcode ${product.barcode} (1 serving).`
+                            );
+                          }}
+                          className="rounded-lg border border-zinc-700 bg-zinc-800 px-2 py-1 text-[10px] font-bold text-zinc-300 transition hover:text-white"
                         >
-                          Grams
+                          Edit
                         </button>
+                        <div className="flex shrink-0 rounded-lg border border-zinc-800 bg-zinc-950 p-0.5">
+                          {product.perServing && (
+                            <button
+                              type="button"
+                              onClick={() => setScaleUnit('servings')}
+                              className={`rounded-md px-2.5 py-1 text-[11px] font-bold ${
+                                scaleUnit === 'servings'
+                                  ? 'bg-emerald-500 text-zinc-950'
+                                  : 'text-zinc-400'
+                              }`}
+                            >
+                              Servings
+                            </button>
+                          )}
+                          {(!product.isCustom || product.servingGrams !== null) && (
+                            <button
+                              type="button"
+                              onClick={() => setScaleUnit('grams')}
+                              className={`rounded-md px-2.5 py-1 text-[11px] font-bold ${
+                                scaleUnit === 'grams'
+                                  ? 'bg-emerald-500 text-zinc-950'
+                                  : 'text-zinc-400'
+                              }`}
+                            >
+                              Grams
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
 
@@ -944,6 +1109,34 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
               </div>
             </div>
 
+            {/* Save Custom Barcode Memory Toggle (shown when entering/editing custom barcode data) */}
+            {activeBarcode && !product && (
+              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5">
+                <div className="flex items-center gap-2">
+                  <Barcode
+                    className={`h-4 w-4 ${rememberBarcode ? 'text-emerald-400' : 'text-zinc-500'}`}
+                  />
+                  <div>
+                    <p className="text-xs font-bold text-emerald-200">
+                      Save to Barcode {activeBarcode}
+                    </p>
+                    <p className="text-[11px] text-emerald-200/75">
+                      Auto-fill these nutrients next time you scan it
+                    </p>
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={rememberBarcode}
+                  onChange={(e) => {
+                    triggerHaptic(8, hapticsEnabled);
+                    setRememberBarcode(e.target.checked);
+                  }}
+                  className="h-5 w-5 accent-emerald-500"
+                />
+              </label>
+            )}
+
             {/* Save to Quick Meals Toggle */}
             <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/70 px-3.5 py-2.5">
               <div className="flex items-center gap-2">
@@ -975,8 +1168,17 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                 onClick={handleSaveOnly}
                 className="flex min-h-[54px] items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-800 px-3 text-xs font-extrabold text-zinc-100 transition hover:bg-zinc-700 active:scale-[0.98] disabled:opacity-45"
               >
-                <Bookmark className="h-4 w-4 text-emerald-400" />
-                <span>Save Only</span>
+                {activeBarcode && rememberBarcode && !saveToMemory ? (
+                  <>
+                    <Barcode className="h-4 w-4 text-emerald-400" />
+                    <span>Save Code</span>
+                  </>
+                ) : (
+                  <>
+                    <Bookmark className="h-4 w-4 text-emerald-400" />
+                    <span>Save Only</span>
+                  </>
+                )}
               </button>
 
               <button

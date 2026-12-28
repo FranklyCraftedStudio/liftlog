@@ -245,6 +245,8 @@ export interface BarcodeProduct {
     carbs: number;
     fat: number;
   } | null;
+  isCustom?: boolean;
+  missingNutrition?: boolean;
 }
 
 export interface AiNutritionEstimate {
