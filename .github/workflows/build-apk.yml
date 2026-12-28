@@ -1,0 +1,69 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup Android SDK & Accept Licenses
+        run: |
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build LiftLog web bundle
+        run: npm run build
+
+      - name: Sync Capacitor Android project
+        run: npx cap sync android
+
+      - name: Make gradlew executable & build debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Prepare LiftLog.apk
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk LiftLog.apk
+          ls -lh LiftLog.apk
+
+      - name: Upload APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LiftLog-APK
+          path: LiftLog.apk
+
+      - name: Publish rolling GitHub Release (latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes || true
+          git push origin :refs/tags/latest || true
+          gh release create latest LiftLog.apk \
+            --title "LiftLog Android APK (Latest)" \
+            --notes "Latest LiftLog Android APK with native step counter, Home Screen Widget, Heart Rate monitor, AI Nutrition tracker, and Google Sheets sync. Download LiftLog.apk on your Galaxy S23 Ultra and tap to install." \
+            --latest
