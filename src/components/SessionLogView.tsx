@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ClipboardList, CloudUpload, Trash2 } from 'lucide-react';
+import { ClipboardList, CloudUpload, Heart, Trash2 } from 'lucide-react';
 import { getMuscleBadgeStyle } from '../config';
 import type { SessionLogEntry } from '../types';
 
@@ -192,6 +192,14 @@ export const SessionLogView: React.FC<SessionLogViewProps> = ({
                   {entry.payload.rir && (
                     <span className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-xs font-bold text-emerald-300">
                       RIR {entry.payload.rir}
+                    </span>
+                  )}
+                  {(entry.payload.avgHr !== undefined || entry.payload.peakHr !== undefined) && (
+                    <span className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-xs font-bold tabular-nums text-rose-300">
+                      <Heart className="h-3 w-3 fill-rose-500 text-rose-400" />
+                      <span>
+                        Avg {entry.payload.avgHr ?? '—'} · Peak {entry.payload.peakHr ?? '—'}
+                      </span>
                     </span>
                   )}
                 </div>

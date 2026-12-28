@@ -25,6 +25,8 @@ export interface LogSetPayload {
   weight: number;
   rir: string;
   notes: string;
+  avgHr?: number;
+  peakHr?: number;
 }
 
 export interface LogSetResponse {

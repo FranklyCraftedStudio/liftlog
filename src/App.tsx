@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { CheckCircle2, CloudUpload, Plus, RefreshCw } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CheckCircle2, CloudUpload, Heart, Plus, RefreshCw } from 'lucide-react';
 import { AddExerciseSheet } from './components/AddExerciseSheet';
 import { BottomNav } from './components/BottomNav';
 import { HeaderBar } from './components/HeaderBar';
+import { HeartRateModal } from './components/HeartRateModal';
 import { QueueCard } from './components/QueueCard';
 import { RestTimerBanner, type RestTimerState } from './components/RestTimerBanner';
 import { SessionLogView } from './components/SessionLogView';
@@ -19,6 +20,13 @@ import type {
   ToastMessage,
 } from './types';
 import { playLogConfirmCue, triggerHaptic, unlockAudio } from './utils/feedback';
+import {
+  connectHeartRateMonitor,
+  getHeartRateZone,
+  isWebBluetoothSupported,
+  type HeartRateConnection,
+  type HeartRateStatus,
+} from './utils/heartRate';
 import {
   loadCachedExercises,
   loadCachedQueue,
@@ -67,13 +75,42 @@ export function App() {
 
   const [showAddSheet, setShowAddSheet] = useState<boolean>(false);
   const [showSettings, setShowSettings] = useState<boolean>(false);
+  const [showHeartRate, setShowHeartRate] = useState<boolean>(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [restTimer, setRestTimer] = useState<RestTimerState>(INITIAL_TIMER);
 
+  // Web Bluetooth Heart Rate state
+  const [hrStatus, setHrStatus] = useState<HeartRateStatus>(() =>
+    isWebBluetoothSupported() ? 'disconnected' : 'unsupported'
+  );
+  const [hrDeviceName, setHrDeviceName] = useState<string | null>(null);
+  const [currentBpm, setCurrentBpm] = useState<number | null>(null);
+  const [hrSamples, setHrSamples] = useState<number[]>([]);
+  const [hrError, setHrError] = useState<string | null>(null);
+
   const toastTimerRef = useRef<number | null>(null);
   const retryingRef = useRef<boolean>(false);
+  const hrConnRef = useRef<HeartRateConnection | null>(null);
+  const hrSamplesRef = useRef<number[]>([]);
+  const currentBpmRef = useRef<number | null>(null);
 
   const isMockMode = settings.apiUrl.trim() === '';
+
+  const { exerciseAvgBpm, exercisePeakBpm } = useMemo(() => {
+    if (hrSamples.length === 0) {
+      return { exerciseAvgBpm: currentBpm, exercisePeakBpm: currentBpm };
+    }
+    let sum = 0;
+    let peak = hrSamples[0];
+    for (const sample of hrSamples) {
+      sum += sample;
+      if (sample > peak) peak = sample;
+    }
+    return {
+      exerciseAvgBpm: Math.round(sum / hrSamples.length),
+      exercisePeakBpm: peak,
+    };
+  }, [hrSamples, currentBpm]);
 
   const showToast = useCallback(
     (message: string, variant: ToastMessage['variant'] = 'success') => {
@@ -336,11 +373,111 @@ export function App() {
     };
   }, [retryOfflineQueue]);
 
+  // Clean up BLE heart rate monitor on unmount
+  useEffect(() => {
+    return () => {
+      hrConnRef.current?.disconnect();
+      hrConnRef.current = null;
+    };
+  }, []);
+
+  const handleResetExerciseHr = useCallback(() => {
+    triggerHaptic(10, settings.hapticsEnabled);
+    hrSamplesRef.current = [];
+    setHrSamples([]);
+    showToast('Exercise HR stats reset', 'info');
+  }, [settings.hapticsEnabled, showToast]);
+
+  const handleConnectHeartRate = useCallback(async () => {
+    if (!isWebBluetoothSupported()) {
+      setHrStatus('unsupported');
+      return;
+    }
+    setHrError(null);
+    setHrStatus('connecting');
+    try {
+      hrConnRef.current?.disconnect();
+      const conn = await connectHeartRateMonitor({
+        onBpm: (bpm) => {
+          currentBpmRef.current = bpm;
+          setCurrentBpm(bpm);
+          const next =
+            hrSamplesRef.current.length >= 3600
+              ? [...hrSamplesRef.current.slice(-3599), bpm]
+              : [...hrSamplesRef.current, bpm];
+          hrSamplesRef.current = next;
+          setHrSamples(next);
+        },
+        onDisconnect: () => {
+          hrConnRef.current = null;
+          currentBpmRef.current = null;
+          setHrStatus('disconnected');
+          setHrDeviceName(null);
+          setCurrentBpm(null);
+        },
+      });
+      hrConnRef.current = conn;
+      hrSamplesRef.current = [];
+      setHrSamples([]);
+      setHrDeviceName(conn.deviceName);
+      setHrStatus('connected');
+      showToast(`Connected to ${conn.deviceName}`, 'success');
+    } catch (err) {
+      setHrStatus('disconnected');
+      const isCancelled =
+        err instanceof Error &&
+        (err.name === 'NotFoundError' || /cancel/i.test(err.message));
+      if (!isCancelled) {
+        const msg = err instanceof Error ? err.message : 'Failed to connect heart rate monitor';
+        setHrError(msg);
+      }
+    }
+  }, [showToast]);
+
+  const handleDisconnectHeartRate = useCallback(() => {
+    triggerHaptic(12, settings.hapticsEnabled);
+    hrConnRef.current?.disconnect();
+    hrConnRef.current = null;
+    hrSamplesRef.current = [];
+    currentBpmRef.current = null;
+    setHrSamples([]);
+    setCurrentBpm(null);
+    setHrDeviceName(null);
+    setHrStatus('disconnected');
+    showToast('Heart rate monitor disconnected', 'info');
+  }, [settings.hapticsEnabled, showToast]);
+
   // Core Log Set handler (works for both Queue cards and Add Exercise sheet)
   const handleLogSet = useCallback(
-    (payload: LogSetPayload, removeQueueId?: string) => {
+    (rawPayload: LogSetPayload, removeQueueId?: string) => {
       unlockAudio();
       playLogConfirmCue(settings.soundEnabled, settings.hapticsEnabled);
+
+      // Attach live exercise Avg & Peak BPM if BLE HR monitor is streaming
+      let payload: LogSetPayload = rawPayload;
+      const samples = hrSamplesRef.current;
+      const fallbackBpm = currentBpmRef.current;
+      if (hrStatus === 'connected' && (samples.length > 0 || fallbackBpm !== null)) {
+        const avgHr =
+          samples.length > 0
+            ? Math.round(samples.reduce((s, n) => s + n, 0) / samples.length)
+            : (fallbackBpm as number);
+        const peakHr =
+          samples.length > 0 ? Math.max(...samples) : (fallbackBpm as number);
+        const hrTag = `HR: avg ${avgHr} / peak ${peakHr} bpm`;
+        const mergedNotes = rawPayload.notes.trim()
+          ? `${rawPayload.notes.trim()} · ${hrTag}`
+          : hrTag;
+        payload = {
+          ...rawPayload,
+          avgHr,
+          peakHr,
+          notes: mergedNotes,
+        };
+        // Reset per-exercise HR window for the next exercise
+        hrSamplesRef.current = [];
+        setHrSamples([]);
+      }
 
       // 1. Optimistically remove card from queue
       if (removeQueueId) {
@@ -419,7 +556,7 @@ export function App() {
           showToast('Sync failed — saved offline to retry', 'warning');
         });
     },
-    [settings, showToast, startRestTimer]
+    [hrStatus, settings, showToast, startRestTimer]
   );
 
   const handleRefresh = useCallback(() => {
@@ -467,8 +604,11 @@ export function App() {
         isOnline={isOnline}
         isSyncing={isSyncing}
         pendingCount={offlineQueue.length}
+        hrStatus={hrStatus}
+        currentBpm={currentBpm}
         onRefresh={handleRefresh}
         onRetryOffline={() => void retryOfflineQueue(false)}
+        onOpenHeartRate={() => setShowHeartRate(true)}
         onOpenSettings={() => setShowSettings(true)}
       />
 
@@ -479,6 +619,34 @@ export function App() {
         <div className="mx-auto max-w-lg px-3 pb-24 pt-3.5">
           {activeTab === 'queue' ? (
             <div className="space-y-3.5">
+              {/* Live Heart Rate Strip when connected */}
+              {hrStatus === 'connected' && (
+                <button
+                  type="button"
+                  onClick={() => setShowHeartRate(true)}
+                  className="flex w-full items-center justify-between gap-2 rounded-2xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-left transition active:scale-[0.99]"
+                >
+                  <div className="flex items-center gap-2">
+                    <Heart className="h-4 w-4 shrink-0 fill-rose-500 text-rose-400 animate-pulse" />
+                    <span className="text-sm font-extrabold tabular-nums text-white">
+                      {currentBpm ?? '—'} bpm
+                    </span>
+                    {currentBpm !== null && (
+                      <span
+                        className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                          getHeartRateZone(currentBpm).badgeClass
+                        }`}
+                      >
+                        {getHeartRateZone(currentBpm).label}
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-xs font-semibold tabular-nums text-rose-200/90">
+                    Avg {exerciseAvgBpm ?? '—'} · Peak {exercisePeakBpm ?? '—'}
+                  </span>
+                </button>
+              )}
+
               {/* Offline Pending Retry Banner on Home */}
               {offlineQueue.length > 0 && (
                 <div className="flex items-center justify-between gap-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3">
@@ -633,6 +801,21 @@ export function App() {
         lastSyncAt={lastSyncAt}
         onClose={() => setShowSettings(false)}
         onSave={handleSaveSettings}
+      />
+
+      <HeartRateModal
+        open={showHeartRate}
+        status={hrStatus}
+        deviceName={hrDeviceName}
+        currentBpm={currentBpm}
+        avgBpm={exerciseAvgBpm}
+        peakBpm={exercisePeakBpm}
+        sampleCount={hrSamples.length}
+        errorMessage={hrError}
+        onClose={() => setShowHeartRate(false)}
+        onConnect={() => void handleConnectHeartRate()}
+        onDisconnect={handleDisconnectHeartRate}
+        onResetExerciseStats={handleResetExerciseHr}
       />
     </div>
   );

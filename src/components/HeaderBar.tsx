@@ -1,14 +1,18 @@
 import React from 'react';
-import { CloudOff, Dumbbell, RefreshCw, Settings, WifiOff } from 'lucide-react';
+import { CloudOff, Dumbbell, Heart, RefreshCw, Settings, WifiOff } from 'lucide-react';
 import { formatHeaderDate } from '../config';
+import type { HeartRateStatus } from '../utils/heartRate';
 
 interface HeaderBarProps {
   isMockMode: boolean;
   isOnline: boolean;
   isSyncing: boolean;
   pendingCount: number;
+  hrStatus: HeartRateStatus;
+  currentBpm: number | null;
   onRefresh: () => void;
   onRetryOffline: () => void;
+  onOpenHeartRate: () => void;
   onOpenSettings: () => void;
 }
 
@@ -17,11 +21,16 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   isOnline,
   isSyncing,
   pendingCount,
+  hrStatus,
+  currentBpm,
   onRefresh,
   onRetryOffline,
+  onOpenHeartRate,
   onOpenSettings,
 }) => {
   const todayLabel = formatHeaderDate();
+  const hrConnected = hrStatus === 'connected';
+  const hrConnecting = hrStatus === 'connecting';
 
   return (
     <header className="pt-safe shrink-0 border-b border-zinc-800/80 bg-zinc-950/95 backdrop-blur-md">
@@ -32,7 +41,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           </div>
 
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <h1 className="truncate text-lg font-extrabold tracking-tight text-white">
                 LiftLog
               </h1>
@@ -48,7 +57,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                 </button>
               ) : isMockMode ? (
                 <span className="inline-flex shrink-0 items-center rounded-full border border-zinc-700 bg-zinc-800/90 px-2 py-0.5 text-[11px] font-semibold text-zinc-300">
-                  Mock Mode
+                  Mock
                 </span>
               ) : !isOnline ? (
                 <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
@@ -62,15 +71,44 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
+          {/* Live Heart Rate Pill */}
+          <button
+            type="button"
+            onClick={onOpenHeartRate}
+            aria-label={
+              hrConnected && currentBpm !== null
+                ? `Live heart rate ${currentBpm} BPM`
+                : 'Connect heart rate monitor'
+            }
+            className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border px-2.5 text-xs font-bold transition active:scale-95 ${
+              hrConnected
+                ? 'border-rose-500/45 bg-rose-500/15 text-rose-200'
+                : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+            }`}
+          >
+            <Heart
+              className={`h-4 w-4 ${
+                hrConnected
+                  ? 'fill-rose-500 text-rose-400 animate-pulse'
+                  : hrConnecting
+                    ? 'animate-pulse text-rose-400'
+                    : 'text-rose-400/80'
+              }`}
+            />
+            <span className="tabular-nums">
+              {hrConnected ? (currentBpm ?? '--') : hrConnecting ? '...' : 'HR'}
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={onRefresh}
             disabled={isSyncing}
             aria-label="Sync and refresh workout queue"
-            className="flex min-h-[44px] items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900 px-3 text-xs font-semibold text-zinc-100 transition hover:bg-zinc-800 active:scale-95 disabled:opacity-60"
+            className="flex min-h-[44px] items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900 px-2.5 text-xs font-semibold text-zinc-100 transition hover:bg-zinc-800 active:scale-95 disabled:opacity-60 sm:px-3"
           >
             <RefreshCw className={`h-4 w-4 text-emerald-400 ${isSyncing ? 'animate-spin' : ''}`} />
-            <span>Sync</span>
+            <span className="hidden sm:inline">Sync</span>
           </button>
 
           <button
