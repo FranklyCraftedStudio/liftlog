@@ -1,5 +1,17 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Dumbbell, Flame, Footprints, Info, RefreshCw, Trash2, X } from 'lucide-react';
+import {
+  Check,
+  CheckCircle2,
+  Dumbbell,
+  ExternalLink,
+  Flame,
+  Footprints,
+  Info,
+  RefreshCw,
+  Settings2,
+  Trash2,
+  X,
+} from 'lucide-react';
 import {
   ACTIVITY_BURN_KINDS,
   ACTIVITY_INTENSITIES,
@@ -15,7 +27,7 @@ import type {
 } from '../types';
 import { useModalBackHandler } from '../utils/backStack';
 import { triggerHaptic } from '../utils/feedback';
-import { isNativeAndroidApp } from '../utils/nativeBridge';
+import { isNativeAndroidApp, type HealthStatusResult } from '../utils/nativeBridge';
 import { NumberStepper } from './NumberStepper';
 
 interface MovementSheetProps {
@@ -26,9 +38,14 @@ interface MovementSheetProps {
   todaySteps: number;
   todayActivities: ActivityBurnEntry[];
   hapticsEnabled: boolean;
+  healthStatus?: HealthStatusResult | null;
+  stepSource?: string | null;
   onClose: () => void;
   onSaveSteps: (steps: number, caloriesBurned: number) => void;
-  onSyncNativeSteps?: () => void;
+  onSyncNativeSteps?: (targetDate?: string) => void;
+  onConnectSamsungHealth?: () => void;
+  onOpenHealthConnectSettings?: () => void;
+  onOpenSamsungHealth?: () => void;
   onLogActivityBurn: (payload: ActivityBurnPayload) => void;
   onDeleteActivityBurn: (localId: string) => void;
 }
@@ -43,9 +60,14 @@ export const MovementSheet: React.FC<MovementSheetProps> = ({
   todaySteps,
   todayActivities,
   hapticsEnabled,
+  healthStatus = null,
+  stepSource = null,
   onClose,
   onSaveSteps,
   onSyncNativeSteps,
+  onConnectSamsungHealth,
+  onOpenHealthConnectSettings,
+  onOpenSamsungHealth,
   onLogActivityBurn,
   onDeleteActivityBurn,
 }) => {
@@ -223,26 +245,108 @@ export const MovementSheet: React.FC<MovementSheetProps> = ({
                 ))}
               </div>
 
-              <div className="flex items-start gap-2 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 text-[11px] leading-relaxed text-zinc-400">
-                <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
-                <span>
-                  {!isNativeAndroidApp()
-                    ? 'Chrome PWAs cannot read Android step sensors directly. Install the LiftLog Android APK for automatic phone pedometer syncing and Home Screen widgets.'
-                    : isPastDay
-                      ? 'The phone pedometer only tracks today’s live steps. Enter steps manually to adjust a past day.'
-                      : 'Running as the LiftLog Android app! Steps sync automatically from your phone pedometer, or tap Sync Phone Step Sensor below.'}
-                </span>
-              </div>
+              {isNativeAndroidApp() ? (
+                <div className="space-y-2.5 rounded-2xl border border-zinc-800 bg-zinc-950/75 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      {healthStatus?.healthPermissionGranted ? (
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                      ) : (
+                        <Info className="h-4 w-4 shrink-0 text-sky-400" />
+                      )}
+                      <span className="text-xs font-extrabold text-white">
+                        {healthStatus?.healthPermissionGranted
+                          ? stepSource === 'samsung_health'
+                            ? 'Samsung Health Connected'
+                            : 'Health Connect Connected'
+                          : 'Sync with Samsung Health'}
+                      </span>
+                    </div>
+                    {healthStatus?.healthPermissionGranted && (
+                      <span className="rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                        {stepSource === 'samsung_health'
+                          ? 'Phone + Watch'
+                          : stepSource === 'health_connect'
+                            ? 'Health Connect'
+                            : 'Active'}
+                      </span>
+                    )}
+                  </div>
 
-              {isNativeAndroidApp() && !isPastDay && onSyncNativeSteps && (
-                <button
-                  type="button"
-                  onClick={onSyncNativeSteps}
-                  className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 text-xs font-extrabold text-emerald-200 transition active:scale-95"
-                >
-                  <RefreshCw className="h-4 w-4" />
-                  <span>Sync Phone Step Sensor</span>
-                </button>
+                  {healthStatus?.healthPermissionGranted ? (
+                    <p className="text-[11px] leading-relaxed text-zinc-400">
+                      {stepSource === 'samsung_health' || stepSource === 'health_connect'
+                        ? 'Pulls full-day steps (including morning & Galaxy Watch steps) automatically via Health Connect.'
+                        : 'Health Connect is allowed! If steps still show 0, open Samsung Health → ⋮ → Settings → Health Connect and toggle Steps ON.'}
+                    </p>
+                  ) : (
+                    <p className="text-[11px] leading-relaxed text-zinc-400">
+                      <strong>1.</strong> In Samsung Health → ⋮ → Settings → Health Connect, allow{' '}
+                      <strong>Steps</strong>. <strong>2.</strong> Tap{' '}
+                      <strong>Connect Samsung Health</strong> below to sync today &amp; past 7 days
+                      automatically.
+                    </p>
+                  )}
+
+                  {healthStatus?.healthPermissionGranted ? (
+                    onSyncNativeSteps && (
+                      <button
+                        type="button"
+                        onClick={() => onSyncNativeSteps(targetDate)}
+                        className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 text-xs font-extrabold text-emerald-200 transition active:scale-95"
+                      >
+                        <RefreshCw className="h-4 w-4" />
+                        <span>
+                          {isPastDay && targetDate
+                            ? `Sync Samsung Health (${targetDate})`
+                            : 'Sync Samsung Health Steps'}
+                        </span>
+                      </button>
+                    )
+                  ) : (
+                    onConnectSamsungHealth && (
+                      <button
+                        type="button"
+                        onClick={onConnectSamsungHealth}
+                        className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500/20 border border-emerald-500/50 px-4 text-xs font-extrabold text-emerald-200 transition active:scale-95"
+                      >
+                        <RefreshCw className="h-4 w-4" />
+                        <span>Connect Samsung Health</span>
+                      </button>
+                    )
+                  )}
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {onOpenSamsungHealth && (
+                      <button
+                        type="button"
+                        onClick={onOpenSamsungHealth}
+                        className="flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2 text-[11px] font-bold text-zinc-300 transition active:scale-95"
+                      >
+                        <ExternalLink className="h-3 w-3 text-sky-400" />
+                        <span>Samsung Health</span>
+                      </button>
+                    )}
+                    {onOpenHealthConnectSettings && (
+                      <button
+                        type="button"
+                        onClick={onOpenHealthConnectSettings}
+                        className="flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2 text-[11px] font-bold text-zinc-300 transition active:scale-95"
+                      >
+                        <Settings2 className="h-3 w-3 text-zinc-400" />
+                        <span>Permissions</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-start gap-2 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 text-[11px] leading-relaxed text-zinc-400">
+                  <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
+                  <span>
+                    Chrome PWAs cannot read Samsung Health or Health Connect directly. Install the
+                    updated LiftLog Android APK to sync phone + Galaxy Watch steps automatically.
+                  </span>
+                </div>
               )}
 
               <button

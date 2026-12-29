@@ -61,11 +61,17 @@ import type {
 import { playLogConfirmCue, triggerHaptic, unlockAudio } from './utils/feedback';
 import {
   cancelNativeRestNotification,
+  connectNativeSamsungHealth,
+  getNativeHealthStatus,
   isNativeAndroidApp,
+  openNativeHealthConnectSettings,
+  openNativeSamsungHealth,
   readNativePhoneSteps,
+  readNativeStepsHistory,
   scheduleNativeRestNotification,
   subscribeNativeStepUpdates,
   syncAndroidHomeWidget,
+  type HealthStatusResult,
 } from './utils/nativeBridge';
 import {
   clearCachedStats,
@@ -206,6 +212,8 @@ export function App() {
   const [showMovementSheet, setShowMovementSheet] = useState<boolean>(false);
   const [movementSection, setMovementSection] = useState<'steps' | 'workout'>('steps');
   const [showSettings, setShowSettings] = useState<boolean>(false);
+  const [healthStatus, setHealthStatus] = useState<HealthStatusResult | null>(null);
+  const [nativeStepSource, setNativeStepSource] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [restTimer, setRestTimer] = useState<RestTimerState>(INITIAL_TIMER);
 
@@ -2627,42 +2635,152 @@ export function App() {
     ]
   );
 
-  // Sync hardware pedometer steps when running inside the Android APK
+  const refreshHealthStatus = useCallback(async () => {
+    if (!isNativeAndroidApp()) return;
+    const status = await getNativeHealthStatus();
+    if (status) {
+      setHealthStatus(status);
+    }
+  }, []);
+
+  const syncSamsungHealthHistory = useCallback(async () => {
+    if (!isNativeAndroidApp()) return;
+    const days = await readNativeStepsHistory(7);
+    if (days.length === 0) return;
+
+    const nowToday = getTodayISO();
+    for (const day of days) {
+      if (!day.available || day.steps <= 0) continue;
+      const localSteps = stepsByDateRef.current[day.date]?.steps ?? 0;
+      const sheetSteps =
+        weeklyStatsRef.current?.todaySteps?.date === day.date
+          ? weeklyStatsRef.current.todaySteps.steps
+          : 0;
+      const currentSteps = Math.max(localSteps, sheetSteps);
+      if (day.steps > currentSteps) {
+        const burn = calculateStepCalories(day.steps, currentWeightLbRef.current);
+        handleSaveSteps(day.steps, burn, {
+          dateOverride: day.date,
+          source: 'health_sync',
+          silent: true,
+        });
+      }
+      if (day.date === nowToday && day.source) {
+        setNativeStepSource(day.source);
+      }
+    }
+  }, [handleSaveSteps]);
+
+  // Sync Samsung Health (via Health Connect) or hardware pedometer steps when inside Android APK
   const handleSyncNativeSteps = useCallback(
-    async (announce = true, promptPermission = true) => {
+    async (announce = true, promptPermission = true, targetDateOverride?: string) => {
       if (!isNativeAndroidApp()) return;
-      const res = await readNativePhoneSteps(promptPermission);
+      const nowToday = getTodayISO();
+      const targetDate = targetDateOverride || nowToday;
+      const isToday = targetDate === nowToday;
+
+      const res = await readNativePhoneSteps({
+        promptPermission,
+        date: targetDate,
+      });
+      void refreshHealthStatus();
       if (!res) return;
+
+      if (res.source) {
+        setNativeStepSource(res.source);
+      }
+
       if (res.permissionDenied) {
         if (announce) {
-          showToast('Allow Physical Activity permission for phone steps', 'warning');
+          showToast(
+            res.needsHealthConnect
+              ? 'Connect Samsung Health (Health Connect) to sync steps'
+              : 'Allow Physical Activity permission for phone steps',
+            'warning'
+          );
         }
         return;
       }
-      const nowToday = getTodayISO();
-      if (res.available && res.steps > 0) {
-        const localSteps = stepsByDateRef.current[nowToday]?.steps ?? 0;
+
+      if (res.available && (res.steps > 0 || !isToday)) {
+        const localSteps = stepsByDateRef.current[targetDate]?.steps ?? 0;
         const sheetSteps =
-          weeklyStatsRef.current?.todaySteps?.date === nowToday
+          weeklyStatsRef.current?.todaySteps?.date === targetDate
             ? weeklyStatsRef.current.todaySteps.steps
             : 0;
         const currentSteps = Math.max(localSteps, sheetSteps);
-        if (res.steps > currentSteps || announce) {
-          const nextSteps = Math.max(res.steps, currentSteps);
+        const isAuthoritativeHealth =
+          res.source === 'samsung_health' || res.source === 'health_connect';
+
+        if (res.steps > currentSteps || announce || (!isToday && isAuthoritativeHealth && res.steps > 0)) {
+          const nextSteps = isAuthoritativeHealth && !isToday
+            ? res.steps
+            : Math.max(res.steps, currentSteps);
           const burn = calculateStepCalories(nextSteps, currentWeightLbRef.current);
-          // Phone pedometer only measures TODAY — never write it to whichever day is selected
           handleSaveSteps(nextSteps, burn, {
-            dateOverride: nowToday,
+            dateOverride: targetDate,
             source: 'health_sync',
             silent: !announce,
           });
         }
+
+        if (isToday && res.healthConnectGranted) {
+          void syncSamsungHealthHistory();
+        }
       } else if (announce) {
-        showToast('Step sensor active — walk a few steps to update', 'info');
+        if (res.healthConnectGranted && res.healthConnectZero) {
+          showToast(
+            'Enable Steps in Samsung Health → Settings → Health Connect',
+            'info'
+          );
+        } else {
+          showToast('Step sensor active — walk a few steps to update', 'info');
+        }
       }
     },
-    [handleSaveSteps, showToast]
+    [handleSaveSteps, refreshHealthStatus, showToast, syncSamsungHealthHistory]
   );
+
+  const handleConnectSamsungHealth = useCallback(async () => {
+    if (!isNativeAndroidApp()) return;
+    const res = await connectNativeSamsungHealth();
+    void refreshHealthStatus();
+    if (!res) return;
+
+    if (res.reason === 'unsupported_android_version') {
+      showToast('Health Connect requires Android 14+ (using phone sensor instead)', 'info');
+      return;
+    }
+
+    if (res.granted) {
+      if (res.source) {
+        setNativeStepSource(res.source);
+      }
+      if (typeof res.steps === 'number' && res.steps > 0) {
+        const nowToday = getTodayISO();
+        const burn = calculateStepCalories(res.steps, currentWeightLbRef.current);
+        handleSaveSteps(res.steps, burn, {
+          dateOverride: nowToday,
+          source: 'health_sync',
+          silent: true,
+        });
+        showToast(
+          `Synced ${res.steps.toLocaleString()} steps from Samsung Health!`,
+          'success'
+        );
+      } else {
+        showToast(
+          'Connected! In Samsung Health → Settings → Health Connect, toggle Steps ON.',
+          'info'
+        );
+      }
+      void syncSamsungHealthHistory();
+    } else if (res.openedSettings) {
+      showToast('Allow "Steps" for LiftLog in Health Connect permissions', 'info');
+    } else {
+      showToast('Samsung Health permission not granted yet', 'warning');
+    }
+  }, [handleSaveSteps, refreshHealthStatus, showToast, syncSamsungHealthHistory]);
 
   useEffect(() => {
     syncNativeStepsRef.current = handleSyncNativeSteps;
@@ -2733,9 +2851,10 @@ export function App() {
     };
   }, [handleSaveSteps, handleSyncNativeSteps]);
 
-  // Auto-read hardware steps on launch & stream live step updates while foregrounded
+  // Auto-read Samsung Health / hardware steps on launch & stream live step updates while foregrounded
   useEffect(() => {
     if (!isNativeAndroidApp()) return;
+    void refreshHealthStatus();
     void handleSyncNativeSteps(false, true);
 
     const unsubscribe = subscribeNativeStepUpdates((res) => {
@@ -3196,9 +3315,14 @@ export function App() {
         todaySteps={selectedDayStepsEntry.steps}
         todayActivities={selectedDayActivities}
         hapticsEnabled={settings.hapticsEnabled}
+        healthStatus={healthStatus}
+        stepSource={nativeStepSource}
         onClose={() => setShowMovementSheet(false)}
         onSaveSteps={handleSaveSteps}
-        onSyncNativeSteps={() => void handleSyncNativeSteps(true)}
+        onSyncNativeSteps={(targetDate) => void handleSyncNativeSteps(true, true, targetDate)}
+        onConnectSamsungHealth={() => void handleConnectSamsungHealth()}
+        onOpenHealthConnectSettings={() => void openNativeHealthConnectSettings()}
+        onOpenSamsungHealth={() => void openNativeSamsungHealth()}
         onLogActivityBurn={handleLogActivityBurn}
         onDeleteActivityBurn={handleDeleteActivityBurn}
       />

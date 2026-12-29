@@ -22,9 +22,49 @@ public class LiftLogWidgetProvider extends AppWidgetProvider {
             updateSingleWidget(context, appWidgetManager, appWidgetId);
         }
 
-        if (StepTracker.hasStepPermission(context) && StepTracker.hasStepSensor(context)) {
-            final PendingResult pendingResult = goAsync();
-            final Context appContext = context.getApplicationContext();
+        final Context appContext = context.getApplicationContext();
+        final boolean hasHc = HealthConnectStepsHelper.hasReadStepsPermission(appContext);
+        final boolean hasHw =
+            StepTracker.hasStepPermission(appContext) && StepTracker.hasStepSensor(appContext);
+
+        if (!hasHc && !hasHw) {
+            return;
+        }
+
+        final PendingResult pendingResult = goAsync();
+        if (hasHc) {
+            final String today = StepTracker.getTodayIso();
+            HealthConnectStepsHelper.readStepsForDate(appContext, today, result -> {
+                if (result.available && result.steps > 0) {
+                    try {
+                        SharedPreferences prefs =
+                            appContext.getSharedPreferences(WIDGET_PREFS, Context.MODE_PRIVATE);
+                        prefs.edit()
+                            .putString("date", today)
+                            .putInt("steps", result.steps)
+                            .apply();
+                        updateAllWidgets(appContext);
+                    } finally {
+                        pendingResult.finish();
+                    }
+                    return;
+                }
+
+                if (hasHw) {
+                    StepTracker.sampleOnce(appContext, 1500L, snapshot -> {
+                        try {
+                            if (snapshot.available) {
+                                updateAllWidgets(appContext);
+                            }
+                        } finally {
+                            pendingResult.finish();
+                        }
+                    });
+                } else {
+                    pendingResult.finish();
+                }
+            });
+        } else {
             StepTracker.sampleOnce(appContext, 1500L, snapshot -> {
                 try {
                     if (snapshot.available) {

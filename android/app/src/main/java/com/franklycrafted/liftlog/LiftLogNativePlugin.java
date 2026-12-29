@@ -13,6 +13,7 @@ import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.os.Build;
 
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
@@ -32,6 +33,10 @@ import java.util.Locale;
         @Permission(
             alias = "activity",
             strings = { Manifest.permission.ACTIVITY_RECOGNITION }
+        ),
+        @Permission(
+            alias = "healthSteps",
+            strings = { HealthConnectStepsHelper.PERMISSION_READ_STEPS }
         ),
         @Permission(
             alias = "notifications",
@@ -83,8 +88,194 @@ public class LiftLogNativePlugin extends Plugin {
     }
 
     @PluginMethod
+    public void getHealthStatus(PluginCall call) {
+        Context context = getContext();
+        JSObject res = new JSObject();
+        res.put("supported", HealthConnectStepsHelper.isSupported(context));
+        res.put("healthPermissionGranted", HealthConnectStepsHelper.hasReadStepsPermission(context));
+        res.put("samsungHealthInstalled", HealthConnectStepsHelper.isSamsungHealthInstalled(context));
+        res.put("activityPermissionGranted", StepTracker.hasStepPermission(context));
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void connectSamsungHealth(PluginCall call) {
+        Context context = getContext();
+        if (!HealthConnectStepsHelper.isSupported(context)) {
+            JSObject res = new JSObject();
+            res.put("ok", false);
+            res.put("granted", false);
+            res.put("reason", "unsupported_android_version");
+            res.put("samsungHealthInstalled", HealthConnectStepsHelper.isSamsungHealthInstalled(context));
+            call.resolve(res);
+            return;
+        }
+
+        if (HealthConnectStepsHelper.hasReadStepsPermission(context)) {
+            resolveConnectedHealthSteps(call);
+            return;
+        }
+
+        requestPermissionForAlias("healthSteps", call, "healthStepsPermsCallback");
+    }
+
+    @PermissionCallback
+    private void healthStepsPermsCallback(PluginCall call) {
+        Context context = getContext();
+        if (HealthConnectStepsHelper.hasReadStepsPermission(context)) {
+            resolveConnectedHealthSteps(call);
+            return;
+        }
+
+        boolean openedSettings = HealthConnectStepsHelper.openHealthConnectPermissions(context);
+        JSObject res = new JSObject();
+        res.put("ok", false);
+        res.put("granted", false);
+        res.put("openedSettings", openedSettings);
+        res.put("samsungHealthInstalled", HealthConnectStepsHelper.isSamsungHealthInstalled(context));
+        call.resolve(res);
+    }
+
+    private void resolveConnectedHealthSteps(PluginCall call) {
+        Context context = getContext();
+        String today = StepTracker.getTodayIso();
+        boolean shealthInstalled = HealthConnectStepsHelper.isSamsungHealthInstalled(context);
+        HealthConnectStepsHelper.readStepsForDate(context, today, result -> {
+            if (result.available && result.steps > 0) {
+                updateWidgetStepsIfHigher(context, today, result.steps);
+            }
+            JSObject res = new JSObject();
+            res.put("ok", result.available);
+            res.put("granted", true);
+            res.put("steps", result.steps);
+            res.put("date", result.date);
+            res.put("source", result.source);
+            res.put("samsungHealthInstalled", shealthInstalled);
+            if (result.error != null) {
+                res.put("error", result.error);
+            }
+            call.resolve(res);
+        });
+    }
+
+    @PluginMethod
+    public void openHealthConnectSettings(PluginCall call) {
+        boolean opened = HealthConnectStepsHelper.openHealthConnectPermissions(getContext());
+        JSObject res = new JSObject();
+        res.put("ok", opened);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void openSamsungHealth(PluginCall call) {
+        boolean opened = HealthConnectStepsHelper.openSamsungHealth(getContext());
+        JSObject res = new JSObject();
+        res.put("ok", opened);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void getStepsHistory(PluginCall call) {
+        Context context = getContext();
+        int days = Math.max(1, Math.min(14, call.getInt("days", 7)));
+        if (!HealthConnectStepsHelper.hasReadStepsPermission(context)) {
+            JSObject res = new JSObject();
+            res.put("available", false);
+            res.put("days", new JSArray());
+            call.resolve(res);
+            return;
+        }
+
+        HealthConnectStepsHelper.readStepsHistory(context, days, (available, list) -> {
+            JSArray arr = new JSArray();
+            for (HealthConnectStepsHelper.DayStepResult item : list) {
+                JSObject obj = new JSObject();
+                obj.put("date", item.date);
+                obj.put("steps", item.steps);
+                obj.put("source", item.source);
+                obj.put("available", item.available);
+                arr.put(obj);
+            }
+            JSObject res = new JSObject();
+            res.put("available", available);
+            res.put("days", arr);
+            call.resolve(res);
+        });
+    }
+
+    @PluginMethod
     public void getSteps(PluginCall call) {
+        Context context = getContext();
+        String today = StepTracker.getTodayIso();
+        String targetDate = call.getString("date", today);
+        if (targetDate == null || targetDate.trim().isEmpty()) {
+            targetDate = today;
+        }
+        boolean isToday = today.equals(targetDate);
         boolean promptPermission = call.getBoolean("promptPermission", true);
+        boolean shealthInstalled = HealthConnectStepsHelper.isSamsungHealthInstalled(context);
+
+        if (HealthConnectStepsHelper.isSupported(context)) {
+            if (HealthConnectStepsHelper.hasReadStepsPermission(context)) {
+                readHealthConnectWithFallback(call, targetDate, isToday, promptPermission, shealthInstalled);
+                return;
+            }
+
+            if (!isToday) {
+                if (promptPermission) {
+                    requestPermissionForAlias("healthSteps", call, "getStepsHealthPermsCallback");
+                } else {
+                    JSObject res = new JSObject();
+                    res.put("available", false);
+                    res.put("permissionDenied", true);
+                    res.put("needsHealthConnect", true);
+                    res.put("healthConnectGranted", false);
+                    res.put("samsungHealthInstalled", shealthInstalled);
+                    res.put("date", targetDate);
+                    res.put("steps", 0);
+                    call.resolve(res);
+                }
+                return;
+            }
+
+            if (promptPermission) {
+                requestPermissionForAlias("healthSteps", call, "getStepsHealthPermsCallback");
+                return;
+            }
+
+            // Silent background/resume check without Health Connect granted: use hardware pedometer fallback
+            if (StepTracker.hasStepPermission(context)) {
+                startLiveStepListenerIfPermitted();
+                StepTracker.sampleOnce(context, 2500L, snapshot -> {
+                    JSObject res = toJSObject(snapshot);
+                    res.put("healthConnectGranted", false);
+                    res.put("samsungHealthInstalled", shealthInstalled);
+                    call.resolve(res);
+                });
+            } else {
+                JSObject res = new JSObject();
+                res.put("available", false);
+                res.put("permissionDenied", true);
+                res.put("needsHealthConnect", true);
+                res.put("healthConnectGranted", false);
+                res.put("samsungHealthInstalled", shealthInstalled);
+                res.put("date", targetDate);
+                res.put("steps", 0);
+                call.resolve(res);
+            }
+            return;
+        }
+
+        // Pre-Android 14 fallback: hardware pedometer for today only
+        if (!isToday) {
+            JSObject res = new JSObject();
+            res.put("available", false);
+            res.put("date", targetDate);
+            res.put("steps", 0);
+            call.resolve(res);
+            return;
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             if (getPermissionState("activity") != PermissionState.GRANTED) {
                 if (promptPermission) {
@@ -100,7 +291,134 @@ public class LiftLogNativePlugin extends Plugin {
             }
         }
         startLiveStepListenerIfPermitted();
-        StepTracker.sampleOnce(getContext(), 2500L, snapshot -> call.resolve(toJSObject(snapshot)));
+        StepTracker.sampleOnce(context, 2500L, snapshot -> call.resolve(toJSObject(snapshot)));
+    }
+
+    @PermissionCallback
+    private void getStepsHealthPermsCallback(PluginCall call) {
+        Context context = getContext();
+        String today = StepTracker.getTodayIso();
+        String targetDate = call.getString("date", today);
+        if (targetDate == null || targetDate.trim().isEmpty()) {
+            targetDate = today;
+        }
+        boolean isToday = today.equals(targetDate);
+        boolean shealthInstalled = HealthConnectStepsHelper.isSamsungHealthInstalled(context);
+
+        if (HealthConnectStepsHelper.hasReadStepsPermission(context)) {
+            readHealthConnectWithFallback(call, targetDate, isToday, true, shealthInstalled);
+            return;
+        }
+
+        if (!isToday) {
+            JSObject res = new JSObject();
+            res.put("available", false);
+            res.put("permissionDenied", true);
+            res.put("needsHealthConnect", true);
+            res.put("healthConnectGranted", false);
+            res.put("samsungHealthInstalled", shealthInstalled);
+            res.put("date", targetDate);
+            res.put("steps", 0);
+            call.resolve(res);
+            return;
+        }
+
+        // Fall back to hardware pedometer if user declined Health Connect
+        if (StepTracker.hasStepPermission(context)) {
+            startLiveStepListenerIfPermitted();
+            StepTracker.sampleOnce(context, 2500L, snapshot -> {
+                JSObject res = toJSObject(snapshot);
+                res.put("healthConnectGranted", false);
+                res.put("samsungHealthInstalled", shealthInstalled);
+                call.resolve(res);
+            });
+        } else {
+            JSObject res = new JSObject();
+            res.put("available", false);
+            res.put("permissionDenied", true);
+            res.put("needsHealthConnect", true);
+            res.put("healthConnectGranted", false);
+            res.put("samsungHealthInstalled", shealthInstalled);
+            res.put("date", targetDate);
+            res.put("steps", 0);
+            call.resolve(res);
+        }
+    }
+
+    private void readHealthConnectWithFallback(
+        PluginCall call,
+        String targetDate,
+        boolean isToday,
+        boolean promptPermission,
+        boolean shealthInstalled
+    ) {
+        Context context = getContext();
+        HealthConnectStepsHelper.readStepsForDate(context, targetDate, result -> {
+            if (result.available && (result.steps > 0 || !isToday)) {
+                if (isToday && result.steps > 0) {
+                    updateWidgetStepsIfHigher(context, targetDate, result.steps);
+                }
+                JSObject res = new JSObject();
+                res.put("available", true);
+                res.put("steps", result.steps);
+                res.put("date", result.date);
+                res.put("source", result.source);
+                res.put("healthConnectGranted", true);
+                res.put("samsungHealthInstalled", shealthInstalled);
+                call.resolve(res);
+                return;
+            }
+
+            // Today returned 0 from Health Connect (Samsung Health sync may not be enabled yet):
+            // try hardware pedometer fallback so steps still track if available.
+            if (isToday && StepTracker.hasStepPermission(context)) {
+                startLiveStepListenerIfPermitted();
+                StepTracker.sampleOnce(context, 2000L, snapshot -> {
+                    JSObject res = toJSObject(snapshot);
+                    res.put("healthConnectGranted", true);
+                    res.put("healthConnectZero", true);
+                    res.put("samsungHealthInstalled", shealthInstalled);
+                    call.resolve(res);
+                });
+                return;
+            }
+
+            JSObject res = new JSObject();
+            res.put("available", result.available);
+            res.put("steps", 0);
+            res.put("date", targetDate);
+            res.put("source", result.source);
+            res.put("healthConnectGranted", true);
+            res.put("healthConnectZero", true);
+            res.put("samsungHealthInstalled", shealthInstalled);
+            if (!result.available && !promptPermission && result.error != null) {
+                res.put("error", result.error);
+            }
+            call.resolve(res);
+        });
+    }
+
+    private void updateWidgetStepsIfHigher(Context context, String today, int steps) {
+        if (steps <= 0) return;
+        SharedPreferences widgetPrefs =
+            context.getSharedPreferences(LiftLogWidgetProvider.WIDGET_PREFS, Context.MODE_PRIVATE);
+        String widgetDate = widgetPrefs.getString("date", "");
+        if (!widgetDate.isEmpty() && !today.equals(widgetDate)) {
+            widgetPrefs.edit()
+                .putString("date", today)
+                .putInt("caloriesFood", 0)
+                .putInt("protein", 0)
+                .putInt("workoutBurn", 0)
+                .putInt("steps", steps)
+                .apply();
+            LiftLogWidgetProvider.updateAllWidgets(context);
+        } else if (steps > widgetPrefs.getInt("steps", 0)) {
+            widgetPrefs.edit()
+                .putString("date", today)
+                .putInt("steps", steps)
+                .apply();
+            LiftLogWidgetProvider.updateAllWidgets(context);
+        }
     }
 
     @PermissionCallback
