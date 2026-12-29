@@ -411,6 +411,7 @@ export interface BarcodeProduct {
     carbs: number;
     fat: number;
   } | null;
+  dataSource?: 'custom' | 'usda' | 'openfoodfacts';
   isCustom?: boolean;
   missingNutrition?: boolean;
 }
@@ -431,6 +432,7 @@ export interface AiNutritionEstimate {
 export interface AppSettings {
   apiUrl: string;
   geminiApiKey: string;
+  usdaApiKey?: string;
   calorieTarget: number;
   proteinTarget: number;
   defaultRestSeconds: number;

@@ -485,19 +485,19 @@ export function App() {
           const cur = list[idx];
           list[idx] = {
             date,
-            calories: Math.max(0, cur.calories + delta.calories),
-            protein: Math.max(0, cur.protein + delta.protein),
-            carbs: Math.max(0, cur.carbs + delta.carbs),
-            fat: Math.max(0, cur.fat + delta.fat),
+            calories: Math.max(0, Math.round(cur.calories + delta.calories)),
+            protein: Math.max(0, Math.round((cur.protein + delta.protein) * 10) / 10),
+            carbs: Math.max(0, Math.round((cur.carbs + delta.carbs) * 10) / 10),
+            fat: Math.max(0, Math.round((cur.fat + delta.fat) * 10) / 10),
             meals: Math.max(0, cur.meals + delta.meals),
           };
         } else if (delta.meals > 0) {
           list.push({
             date,
-            calories: Math.max(0, delta.calories),
-            protein: Math.max(0, delta.protein),
-            carbs: Math.max(0, delta.carbs),
-            fat: Math.max(0, delta.fat),
+            calories: Math.max(0, Math.round(delta.calories)),
+            protein: Math.max(0, Math.round(delta.protein * 10) / 10),
+            carbs: Math.max(0, Math.round(delta.carbs * 10) / 10),
+            fat: Math.max(0, Math.round(delta.fat * 10) / 10),
             meals: Math.max(0, delta.meals),
           });
         }
@@ -2112,9 +2112,9 @@ export function App() {
         meal: saved.meal,
         name: saved.name,
         calories: Math.round(saved.calories * safeMult),
-        protein: Math.round(saved.protein * safeMult),
-        carbs: Math.round(saved.carbs * safeMult),
-        fat: Math.round(saved.fat * safeMult),
+        protein: Math.round(saved.protein * safeMult * 10) / 10,
+        carbs: Math.round(saved.carbs * safeMult * 10) / 10,
+        fat: Math.round(saved.fat * safeMult * 10) / 10,
         servingLabel:
           safeMult !== 1 ? `${safeMult} × ${saved.servingLabel}` : saved.servingLabel,
         source: 'saved',
@@ -3503,6 +3503,7 @@ export function App() {
         editingEntry={editingMealEntry}
         savedMeals={savedMeals}
         geminiApiKey={settings.geminiApiKey}
+        soundEnabled={settings.soundEnabled}
         hapticsEnabled={settings.hapticsEnabled}
         onClose={() => {
           setShowAddMeal(false);

@@ -91,6 +91,10 @@ export function loadSettings(): AppSettings {
       typeof saved.geminiApiKey === 'string'
         ? saved.geminiApiKey
         : DEFAULT_SETTINGS.geminiApiKey,
+    usdaApiKey:
+      typeof saved.usdaApiKey === 'string'
+        ? saved.usdaApiKey
+        : DEFAULT_SETTINGS.usdaApiKey,
     calorieTarget:
       typeof saved.calorieTarget === 'number' && saved.calorieTarget >= 500
         ? Math.round(saved.calorieTarget)
@@ -187,6 +191,22 @@ export function saveCustomBarcodeProduct(product: BarcodeProduct): void {
 
 export function saveAllCustomBarcodes(map: Record<string, BarcodeProduct>): void {
   writeJSON(STORAGE_KEYS.customBarcodes, map);
+}
+
+export function loadBarcodeApiCache(): Record<string, BarcodeProduct> {
+  return readJSON<Record<string, BarcodeProduct>>(STORAGE_KEYS.barcodeApiCache, {});
+}
+
+export function saveBarcodeApiCacheEntry(product: BarcodeProduct): void {
+  const existing = loadBarcodeApiCache();
+  const next: Record<string, BarcodeProduct> = { ...existing, [product.barcode]: product };
+  const keys = Object.keys(next);
+  if (keys.length > 150) {
+    for (const k of keys.slice(0, keys.length - 150)) {
+      delete next[k];
+    }
+  }
+  writeJSON(STORAGE_KEYS.barcodeApiCache, next);
 }
 
 export function loadOfflineMisc(): OfflineMiscEntry[] {

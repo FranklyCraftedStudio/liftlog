@@ -37,6 +37,7 @@ export const MUSCLE_GROUPS = [
 export const DEFAULT_SETTINGS: AppSettings = {
   apiUrl: DEFAULT_API_URL,
   geminiApiKey: '',
+  usdaApiKey: '',
   calorieTarget: DEFAULT_CALORIE_TARGET,
   proteinTarget: DEFAULT_PROTEIN_TARGET,
   defaultRestSeconds: DEFAULT_REST_SECONDS,
@@ -54,6 +55,7 @@ export const STORAGE_KEYS = {
   offlineNutrition: 'liftlog_offline_nutrition_v1',
   savedMeals: 'liftlog_saved_meals_v1',
   customBarcodes: 'liftlog_custom_barcodes_v1',
+  barcodeApiCache: 'liftlog_barcode_api_cache_v1',
   librarySynced: 'liftlog_library_synced_v1',
   offlineMisc: 'liftlog_offline_misc_v1',
   deletedActivities: 'liftlog_deleted_activities_v1',

@@ -6,6 +6,7 @@ import {
   Check,
   ImagePlus,
   KeyRound,
+  Layers,
   Loader2,
   PenLine,
   Plus,
@@ -20,6 +21,7 @@ import {
   estimateNutritionFromPhoto,
   estimateNutritionFromText,
   lookupBarcode,
+  round1,
 } from '../services/nutrition';
 import type {
   BarcodeProduct,
@@ -32,10 +34,71 @@ import type {
 import { useModalBackHandler } from '../utils/backStack';
 import { triggerHaptic } from '../utils/feedback';
 import { NumberStepper } from './NumberStepper';
+import type { ScannedBarcodeItem } from './BarcodeScannerModal';
 
 const LazyBarcodeScannerModal = React.lazy(() =>
   import('./BarcodeScannerModal').then((m) => ({ default: m.BarcodeScannerModal }))
 );
+
+interface BatchBarcodeEntry {
+  id: string;
+  barcode: string;
+  name: string;
+  product: BarcodeProduct | null;
+  scaleUnit: 'servings' | 'grams';
+  servingsCount: number;
+  gramsCount: number;
+  amountDraft: string;
+  calories: number;
+  protein: number;
+  carbs: number;
+  fat: number;
+  servingLabel: string;
+  rememberCustom: boolean;
+}
+
+function computeScaledProductMacros(
+  prod: BarcodeProduct,
+  unit: 'servings' | 'grams',
+  servings: number,
+  grams: number
+): {
+  calories: number;
+  protein: number;
+  carbs: number;
+  fat: number;
+  servingLabel: string;
+} {
+  if (unit === 'servings') {
+    const base = prod.perServing ?? prod.per100g;
+    return {
+      calories: Math.round(base.calories * servings),
+      protein: round1(base.protein * servings),
+      carbs: round1(base.carbs * servings),
+      fat: round1(base.fat * servings),
+      servingLabel:
+        servings === 1 ? prod.servingSizeLabel : `${servings} × ${prod.servingSizeLabel}`,
+    };
+  }
+  if (prod.perServing && prod.servingGrams && prod.servingGrams > 0) {
+    const ratio = grams / prod.servingGrams;
+    return {
+      calories: Math.round(prod.perServing.calories * ratio),
+      protein: round1(prod.perServing.protein * ratio),
+      carbs: round1(prod.perServing.carbs * ratio),
+      fat: round1(prod.perServing.fat * ratio),
+      servingLabel: `${grams} g`,
+    };
+  }
+  const factor = grams / 100;
+  return {
+    calories: Math.round(prod.per100g.calories * factor),
+    protein: round1(prod.per100g.protein * factor),
+    carbs: round1(prod.per100g.carbs * factor),
+    fat: round1(prod.per100g.fat * factor),
+    servingLabel: `${grams} g`,
+  };
+}
 
 const SAVED_MULTIPLIERS = [0.5, 1, 1.5, 2] as const;
 
@@ -48,6 +111,7 @@ interface AddMealSheetProps {
   editingEntry: NutritionLogEntry | null;
   savedMeals: SavedMeal[];
   geminiApiKey: string;
+  soundEnabled?: boolean;
   hapticsEnabled: boolean;
   onClose: () => void;
   onOpenSettings: () => void;
@@ -81,6 +145,7 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
   editingEntry,
   savedMeals,
   geminiApiKey,
+  soundEnabled = true,
   hapticsEnabled,
   onClose,
   onOpenSettings,
@@ -116,6 +181,13 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
   const [scaleUnit, setScaleUnit] = useState<'servings' | 'grams'>('servings');
   const [servingsCount, setServingsCount] = useState<number>(1);
   const [gramsCount, setGramsCount] = useState<number>(100);
+  const [portionAmountDraft, setPortionAmountDraft] = useState<string>('1');
+  const [isPortionInputFocused, setIsPortionInputFocused] = useState<boolean>(false);
+
+  // Continuous multi-item barcode batch state
+  const [batchItems, setBatchItems] = useState<BatchBarcodeEntry[]>([]);
+  const [batchLogMode, setBatchLogMode] = useState<'combined' | 'separate'>('combined');
+  const [hasCustomBatchName, setHasCustomBatchName] = useState<boolean>(false);
 
   // Shared editable nutrition fields
   const [name, setName] = useState('');
@@ -154,6 +226,8 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
         setServingLabel(p.servingLabel);
         setNotes(p.notes);
         setProduct(null);
+        setBatchItems([]);
+        setHasCustomBatchName(false);
         setActiveBarcode(p.barcode ?? null);
         setRememberBarcode(false);
         setShowScanner(false);
@@ -168,6 +242,8 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
           setServingLabel('1 serving');
           setNotes('');
           setProduct(null);
+          setBatchItems([]);
+          setHasCustomBatchName(false);
           setActiveBarcode(null);
           setRememberBarcode(false);
           setConfidence(null);
@@ -182,27 +258,302 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
     }
   }, [open, initialMode, editingEntry]);
 
-  // Recalculate macros live whenever barcode product / servings / grams change
+  // Keep the Portion numeric input synced when servingsCount / gramsCount / scaleUnit updates externally
   useEffect(() => {
-    if (!product) return;
-
-    if (scaleUnit === 'servings' && product.perServing) {
-      setCalories(Math.round(product.perServing.calories * servingsCount));
-      setProtein(Math.round(product.perServing.protein * servingsCount));
-      setCarbs(Math.round(product.perServing.carbs * servingsCount));
-      setFat(Math.round(product.perServing.fat * servingsCount));
-      setServingLabel(
-        `${servingsCount} × ${product.servingSizeLabel}`
-      );
-    } else {
-      const factor = gramsCount / 100;
-      setCalories(Math.round(product.per100g.calories * factor));
-      setProtein(Math.round(product.per100g.protein * factor));
-      setCarbs(Math.round(product.per100g.carbs * factor));
-      setFat(Math.round(product.per100g.fat * factor));
-      setServingLabel(`${gramsCount} g`);
+    if (!isPortionInputFocused) {
+      setPortionAmountDraft(String(scaleUnit === 'servings' ? servingsCount : gramsCount));
     }
-  }, [product, scaleUnit, servingsCount, gramsCount]);
+  }, [scaleUnit, servingsCount, gramsCount, isPortionInputFocused]);
+
+  // Recalculate combined totals whenever multi-item barcode batch changes
+  useEffect(() => {
+    if (batchItems.length === 0) return;
+
+    const totalCal = Math.round(batchItems.reduce((s, it) => s + it.calories, 0));
+    const totalPro = round1(batchItems.reduce((s, it) => s + it.protein, 0));
+    const totalCarbs = round1(batchItems.reduce((s, it) => s + it.carbs, 0));
+    const totalFat = round1(batchItems.reduce((s, it) => s + it.fat, 0));
+
+    setCalories(totalCal);
+    setProtein(totalPro);
+    setCarbs(totalCarbs);
+    setFat(totalFat);
+    setServingLabel(`${batchItems.length} items`);
+    setNotes(
+      batchItems
+        .map(
+          (it) =>
+            `${it.name.trim() || `Barcode ${it.barcode}`} (${it.servingLabel}: ${it.calories} kcal, ${it.protein}g P)`
+        )
+        .join(' + ')
+    );
+
+    if (!hasCustomBatchName) {
+      const shortNames = batchItems
+        .map((it) => (it.product?.name || it.name || `Item`).trim())
+        .filter(Boolean);
+      const shown = shortNames.slice(0, 4).join(' + ');
+      const suffix = shortNames.length > 4 ? ` +${shortNames.length - 4} more` : '';
+      const composed = `${shown}${suffix}`;
+      setName(composed.length > 72 ? `${composed.slice(0, 69)}...` : composed);
+    }
+  }, [batchItems, hasCustomBatchName]);
+
+  const handleScaleUnitChange = (nextUnit: 'servings' | 'grams') => {
+    if (nextUnit === scaleUnit) return;
+    triggerHaptic(8, hapticsEnabled);
+    const baseGrams =
+      product?.servingGrams && product.servingGrams > 0 ? product.servingGrams : 100;
+
+    if (nextUnit === 'grams') {
+      const nextGrams = Math.max(1, round1(servingsCount * baseGrams));
+      setGramsCount(nextGrams);
+      setPortionAmountDraft(String(nextGrams));
+    } else {
+      const nextServings = Math.max(0.1, Math.round((gramsCount / baseGrams) * 100) / 100);
+      setServingsCount(nextServings);
+      setPortionAmountDraft(String(nextServings));
+    }
+    setScaleUnit(nextUnit);
+  };
+
+  // Recalculate macros live whenever single barcode product / servings / grams change
+  useEffect(() => {
+    if (!product || batchItems.length > 0) return;
+    const scaled = computeScaledProductMacros(product, scaleUnit, servingsCount, gramsCount);
+    setCalories(scaled.calories);
+    setProtein(scaled.protein);
+    setCarbs(scaled.carbs);
+    setFat(scaled.fat);
+    setServingLabel(scaled.servingLabel);
+  }, [product, batchItems.length, scaleUnit, servingsCount, gramsCount]);
+
+  const buildBatchEntryFromProduct = (
+    barcode: string,
+    found: BarcodeProduct | null,
+    count = 1,
+    unitOverride?: 'servings' | 'grams',
+    gramsOverride?: number
+  ): BatchBarcodeEntry => {
+    const id = `${barcode}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    if (!found || found.missingNutrition) {
+      const fallbackName = found
+        ? found.brand
+          ? `${found.brand} ${found.name}`
+          : found.name
+        : '';
+      return {
+        id,
+        barcode,
+        name: fallbackName,
+        product: null,
+        scaleUnit: 'servings',
+        servingsCount: count,
+        gramsCount: 100,
+        amountDraft: String(count),
+        calories: 0,
+        protein: 0,
+        carbs: 0,
+        fat: 0,
+        servingLabel: found?.servingSizeLabel || '1 serving',
+        rememberCustom: true,
+      };
+    }
+
+    const fullName = found.brand ? `${found.brand} ${found.name}` : found.name;
+    const unit = unitOverride ?? 'servings';
+    const baseGrams = found.servingGrams && found.servingGrams > 0 ? found.servingGrams : 100;
+    const grams = gramsOverride ?? round1(baseGrams * count);
+    const scaled = computeScaledProductMacros(found, unit, count, grams);
+
+    return {
+      id,
+      barcode: found.barcode,
+      name: fullName,
+      product: found,
+      scaleUnit: unit,
+      servingsCount: count,
+      gramsCount: grams,
+      amountDraft: String(unit === 'servings' ? count : grams),
+      calories: scaled.calories,
+      protein: scaled.protein,
+      carbs: scaled.carbs,
+      fat: scaled.fat,
+      servingLabel: scaled.servingLabel,
+      rememberCustom: false,
+    };
+  };
+
+  const applyScannedProductSingle = (digits: string, found: BarcodeProduct | null, initialCount = 1) => {
+    setBatchItems([]);
+    setHasCustomBatchName(false);
+
+    if (!found) {
+      setProduct(null);
+      setActiveBarcode(digits);
+      setRememberBarcode(true);
+      setSource('barcode');
+      setConfidence(null);
+      setCalories(0);
+      setProtein(0);
+      setCarbs(0);
+      setFat(0);
+      setServingLabel('1 serving');
+      setNotes(`Barcode ${digits}`);
+      setCustomBarcodeNotice(
+        `No nutrient data found for barcode ${digits}. Enter the nutrition facts below — LiftLog will save them for future scans.`
+      );
+      return;
+    }
+
+    const fullName = found.brand ? `${found.brand} ${found.name}` : found.name;
+
+    if (found.missingNutrition) {
+      setProduct(null);
+      setActiveBarcode(found.barcode);
+      setRememberBarcode(true);
+      setName(fullName);
+      setCalories(0);
+      setProtein(0);
+      setCarbs(0);
+      setFat(0);
+      setServingLabel(found.servingSizeLabel || '1 serving');
+      setNotes(`Barcode ${found.barcode}`);
+      setSource('barcode');
+      setConfidence(null);
+      setCustomBarcodeNotice(
+        `Found "${fullName}", but its nutrient data is missing. Enter the nutrition facts below to save them to barcode ${found.barcode}.`
+      );
+      return;
+    }
+
+    setProduct(found);
+    setActiveBarcode(found.barcode);
+    setRememberBarcode(false);
+    setName(fullName);
+    setNotes(`Barcode ${found.barcode}`);
+    setSource('barcode');
+    setConfidence('high');
+    if (found.perServing) {
+      setScaleUnit('servings');
+      setServingsCount(initialCount);
+      setGramsCount(round1((found.servingGrams ?? 100) * initialCount));
+      setPortionAmountDraft(String(initialCount));
+    } else {
+      setScaleUnit('grams');
+      const initialGrams = round1((found.servingGrams ?? 100) * initialCount);
+      setGramsCount(initialGrams);
+      setPortionAmountDraft(String(initialGrams));
+    }
+  };
+
+  const handleBatchComplete = (scannedList: ScannedBarcodeItem[]) => {
+    setShowScanner(false);
+    setErrorMsg(null);
+    setCustomBarcodeNotice(null);
+    if (scannedList.length === 0) return;
+
+    // Single item with no existing batch: keep crisp single-product card (+ Scan Another option)
+    if (batchItems.length === 0 && !product && scannedList.length === 1) {
+      const only = scannedList[0];
+      applyScannedProductSingle(only.barcode, only.product, only.count);
+      triggerHaptic(20, hapticsEnabled);
+      return;
+    }
+
+    // Multi-item continuous batch (or appending onto an already scanned item)
+    setBatchItems((prev) => {
+      const next = [...prev];
+      if (next.length === 0 && product) {
+        next.push(
+          buildBatchEntryFromProduct(
+            product.barcode,
+            product,
+            servingsCount,
+            scaleUnit,
+            gramsCount
+          )
+        );
+      }
+
+      for (const sc of scannedList) {
+        const existingIdx = next.findIndex(
+          (it) => it.barcode === sc.barcode && it.product !== null && it.scaleUnit === 'servings'
+        );
+        if (existingIdx >= 0 && next[existingIdx].product) {
+          const cur = next[existingIdx];
+          const nextServ = Math.round((cur.servingsCount + sc.count) * 100) / 100;
+          const scaled = computeScaledProductMacros(
+            cur.product!,
+            'servings',
+            nextServ,
+            cur.gramsCount
+          );
+          next[existingIdx] = {
+            ...cur,
+            servingsCount: nextServ,
+            amountDraft: String(nextServ),
+            ...scaled,
+          };
+        } else {
+          next.push(buildBatchEntryFromProduct(sc.barcode, sc.product, sc.count));
+        }
+      }
+      return next;
+    });
+
+    setProduct(null);
+    setActiveBarcode(null);
+    setRememberBarcode(false);
+    setSource('barcode');
+    setConfidence('high');
+    triggerHaptic(20, hapticsEnabled);
+  };
+
+  const handleUpdateBatchItemScale = (
+    itemId: string,
+    nextUnit: 'servings' | 'grams',
+    nextAmount?: number,
+    nextDraft?: string
+  ) => {
+    setBatchItems((prev) =>
+      prev.map((it) => {
+        if (it.id !== itemId || !it.product) return it;
+        const baseGrams =
+          it.product.servingGrams && it.product.servingGrams > 0 ? it.product.servingGrams : 100;
+
+        let serv = it.servingsCount;
+        let grams = it.gramsCount;
+        let draft = nextDraft ?? it.amountDraft;
+
+        if (nextUnit !== it.scaleUnit) {
+          if (nextUnit === 'grams') {
+            grams = Math.max(1, round1(it.servingsCount * baseGrams));
+            draft = String(grams);
+          } else {
+            serv = Math.max(0.1, Math.round((it.gramsCount / baseGrams) * 100) / 100);
+            draft = String(serv);
+          }
+        } else if (nextAmount !== undefined && Number.isFinite(nextAmount) && nextAmount > 0) {
+          if (nextUnit === 'servings') {
+            serv = Math.min(50, Math.round(nextAmount * 100) / 100);
+          } else {
+            grams = Math.min(5000, round1(nextAmount));
+          }
+        }
+
+        const scaled = computeScaledProductMacros(it.product, nextUnit, serv, grams);
+        return {
+          ...it,
+          scaleUnit: nextUnit,
+          servingsCount: serv,
+          gramsCount: grams,
+          amountDraft: draft,
+          ...scaled,
+        };
+      })
+    );
+  };
 
   if (!open) return null;
 
@@ -318,62 +669,20 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
     try {
       const found = await lookupBarcode(digits);
 
-      if (!found) {
-        setProduct(null);
-        setActiveBarcode(digits);
-        setRememberBarcode(true);
-        setSource('barcode');
-        setConfidence(null);
-        setCalories(0);
-        setProtein(0);
-        setCarbs(0);
-        setFat(0);
-        setServingLabel('1 serving');
-        setNotes(`Barcode ${digits}`);
-        setCustomBarcodeNotice(
-          `No nutrient data found for barcode ${digits}. Enter the nutrition facts below — LiftLog will save them for future scans.`
-        );
-        triggerHaptic(20, hapticsEnabled);
+      if (batchItems.length > 0) {
+        handleBatchComplete([
+          {
+            barcode: digits,
+            count: 1,
+            product: found,
+            status: found && !found.missingNutrition ? 'found' : 'missing',
+          },
+        ]);
+        setBarcodeInput('');
         return;
       }
 
-      const fullName = found.brand ? `${found.brand} ${found.name}` : found.name;
-
-      if (found.missingNutrition) {
-        setProduct(null);
-        setActiveBarcode(found.barcode);
-        setRememberBarcode(true);
-        setName(fullName);
-        setCalories(0);
-        setProtein(0);
-        setCarbs(0);
-        setFat(0);
-        setServingLabel(found.servingSizeLabel || '1 serving');
-        setNotes(`Barcode ${found.barcode}`);
-        setSource('barcode');
-        setConfidence(null);
-        setCustomBarcodeNotice(
-          `Found "${fullName}", but its nutrient data is missing. Enter the nutrition facts below to save them to barcode ${found.barcode}.`
-        );
-        triggerHaptic(20, hapticsEnabled);
-        return;
-      }
-
-      setProduct(found);
-      setActiveBarcode(found.barcode);
-      setRememberBarcode(false);
-      setName(fullName);
-      setNotes(`Barcode ${found.barcode}`);
-      setSource('barcode');
-      setConfidence('high');
-      if (found.perServing) {
-        setScaleUnit('servings');
-        setServingsCount(1);
-        setGramsCount(found.servingGrams ?? 100);
-      } else {
-        setScaleUnit('grams');
-        setGramsCount(found.servingGrams ?? 100);
-      }
+      applyScannedProductSingle(digits, found, 1);
       triggerHaptic(20, hapticsEnabled);
     } catch (err) {
       // Even if offline or Open Food Facts fails, let the user enter and save custom barcode macros
@@ -406,6 +715,9 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
     setPhotoData(null);
     setPhotoHint('');
     setProduct(null);
+    setBatchItems([]);
+    setBatchLogMode('combined');
+    setHasCustomBatchName(false);
     setActiveBarcode(null);
     setRememberBarcode(false);
     setCustomBarcodeNotice(null);
@@ -419,9 +731,9 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
     if (!cleanName) return;
 
     const cleanCal = Math.max(0, Math.round(calories));
-    const cleanPro = Math.max(0, Math.round(protein));
-    const cleanCarbs = Math.max(0, Math.round(carbs));
-    const cleanFat = Math.max(0, Math.round(fat));
+    const cleanPro = Math.max(0, round1(protein));
+    const cleanCarbs = Math.max(0, round1(carbs));
+    const cleanFat = Math.max(0, round1(fat));
     const cleanServing = servingLabel.trim() || '1 serving';
     const cleanNotes = notes.trim();
 
@@ -463,9 +775,9 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
     if (!cleanName) return;
 
     const cleanCal = Math.max(0, Math.round(calories));
-    const cleanPro = Math.max(0, Math.round(protein));
-    const cleanCarbs = Math.max(0, Math.round(carbs));
-    const cleanFat = Math.max(0, Math.round(fat));
+    const cleanPro = Math.max(0, round1(protein));
+    const cleanCarbs = Math.max(0, round1(carbs));
+    const cleanFat = Math.max(0, round1(fat));
     const cleanServing = servingLabel.trim() || '1 serving';
     const cleanNotes = notes.trim();
 
@@ -482,6 +794,31 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
       onSaveCustomBarcode(customProd, false);
     }
 
+    // Save any custom macros entered for unknown barcodes inside a multi-item batch
+    if (batchItems.length > 0) {
+      for (const item of batchItems) {
+        if (
+          !item.product &&
+          item.rememberCustom &&
+          item.name.trim() &&
+          (item.calories > 0 || item.protein > 0 || item.carbs > 0 || item.fat > 0)
+        ) {
+          onSaveCustomBarcode(
+            buildCustomBarcodeProduct({
+              barcode: item.barcode,
+              name: item.name.trim(),
+              servingLabel: item.servingLabel.trim() || '1 serving',
+              calories: item.calories,
+              protein: item.protein,
+              carbs: item.carbs,
+              fat: item.fat,
+            }),
+            false
+          );
+        }
+      }
+    }
+
     if (saveToMemory) {
       onSaveMeal({
         name: cleanName,
@@ -493,6 +830,32 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
         servingLabel: cleanServing,
         notes: cleanNotes,
       });
+    }
+
+    if (!editingEntry && batchItems.length > 1 && batchLogMode === 'separate') {
+      const logDate = targetDate || getTodayISO();
+      const logTime = getCurrentTimeLabel();
+      for (const item of batchItems) {
+        const itemName = item.name.trim() || `Packaged Food (${item.barcode})`;
+        onLogMeal({
+          type: 'nutrition',
+          date: logDate,
+          time: logTime,
+          meal,
+          name: itemName,
+          calories: Math.max(0, Math.round(item.calories)),
+          protein: Math.max(0, round1(item.protein)),
+          carbs: Math.max(0, round1(item.carbs)),
+          fat: Math.max(0, round1(item.fat)),
+          servingLabel: item.servingLabel.trim() || '1 serving',
+          source: 'barcode',
+          barcode: item.barcode,
+          notes: `Barcode ${item.barcode}`,
+        });
+      }
+      resetTransientFields();
+      onClose();
+      return;
     }
 
     const payload: NutritionLogPayload = {
@@ -588,12 +951,16 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                       if (t.id === 'manual') {
                         setSource('manual');
                         setProduct(null);
+                        setBatchItems([]);
+                        setHasCustomBatchName(false);
                         setActiveBarcode(null);
                         setRememberBarcode(false);
                         setCustomBarcodeNotice(null);
                       } else if (t.id === 'barcode') {
                         setSource('barcode');
-                        setShowScanner(true);
+                        if (!product && batchItems.length === 0) {
+                          setShowScanner(true);
+                        }
                       }
                     }}
                     className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl border text-[11px] font-bold transition active:scale-95 ${
@@ -905,7 +1272,11 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                   ) : (
                     <>
                       <Barcode className="h-5 w-5" />
-                      <span>Scan Barcode with Camera</span>
+                      <span>
+                        {batchItems.length > 0 || product
+                          ? 'Scan More Items (Continuous)'
+                          : 'Scan Barcodes with Camera'}
+                      </span>
                     </>
                   )}
                 </button>
@@ -943,11 +1314,19 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
                           <p className="truncate text-sm font-bold text-white">{product.name}</p>
-                          {product.isCustom && (
+                          {product.isCustom ? (
                             <span className="shrink-0 rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300">
                               Saved
                             </span>
-                          )}
+                          ) : product.dataSource === 'usda' ? (
+                            <span className="shrink-0 rounded-full border border-sky-500/35 bg-sky-500/15 px-1.5 py-0.5 text-[9px] font-bold text-sky-300">
+                              USDA
+                            </span>
+                          ) : product.dataSource === 'openfoodfacts' ? (
+                            <span className="shrink-0 rounded-full bg-zinc-800 px-1.5 py-0.5 text-[9px] font-bold text-zinc-300">
+                              OFF
+                            </span>
+                          ) : null}
                         </div>
                         <p className="text-[11px] text-zinc-400">
                           {product.brand ? `${product.brand} · ` : ''}1 serving ={' '}
@@ -960,9 +1339,9 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                           onClick={() => {
                             const base = product.perServing ?? product.per100g;
                             setCalories(Math.round(base.calories));
-                            setProtein(Math.round(base.protein));
-                            setCarbs(Math.round(base.carbs));
-                            setFat(Math.round(base.fat));
+                            setProtein(round1(base.protein));
+                            setCarbs(round1(base.carbs));
+                            setFat(round1(base.fat));
                             setServingLabel(product.servingSizeLabel || '1 serving');
                             setActiveBarcode(product.barcode);
                             setRememberBarcode(true);
@@ -975,44 +1354,31 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                         >
                           Edit
                         </button>
-                        <div className="flex shrink-0 rounded-lg border border-zinc-800 bg-zinc-950 p-0.5">
-                          {product.perServing && (
-                            <button
-                              type="button"
-                              onClick={() => setScaleUnit('servings')}
-                              className={`rounded-md px-2.5 py-1 text-[11px] font-bold ${
-                                scaleUnit === 'servings'
-                                  ? 'bg-emerald-500 text-zinc-950'
-                                  : 'text-zinc-400'
-                              }`}
-                            >
-                              Servings
-                            </button>
-                          )}
-                          {(!product.isCustom || product.servingGrams !== null) && (
-                            <button
-                              type="button"
-                              onClick={() => setScaleUnit('grams')}
-                              className={`rounded-md px-2.5 py-1 text-[11px] font-bold ${
-                                scaleUnit === 'grams'
-                                  ? 'bg-emerald-500 text-zinc-950'
-                                  : 'text-zinc-400'
-                              }`}
-                            >
-                              Grams
-                            </button>
-                          )}
-                        </div>
+                        <select
+                          aria-label="Barcode scale unit"
+                          value={scaleUnit}
+                          onChange={(e) =>
+                            handleScaleUnitChange(e.target.value as 'servings' | 'grams')
+                          }
+                          className="h-7 rounded-lg border border-emerald-500/40 bg-zinc-950 px-2 text-[11px] font-bold text-emerald-300 outline-none focus:border-emerald-400"
+                        >
+                          <option value="servings" className="bg-zinc-900 text-white">
+                            Servings
+                          </option>
+                          <option value="grams" className="bg-zinc-900 text-white">
+                            Grams (g)
+                          </option>
+                        </select>
                       </div>
                     </div>
 
-                    {scaleUnit === 'servings' && product.perServing ? (
+                    {scaleUnit === 'servings' ? (
                       <NumberStepper
                         label="Servings"
                         unit={product.servingSizeLabel}
                         value={servingsCount}
                         step={0.5}
-                        min={0.25}
+                        min={0.1}
                         max={20}
                         allowDecimal
                         hapticsEnabled={hapticsEnabled}
@@ -1023,13 +1389,316 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                         label="Weight"
                         unit="grams"
                         value={gramsCount}
-                        step={25}
-                        min={5}
+                        step={10}
+                        min={1}
                         max={3000}
+                        allowDecimal
                         hapticsEnabled={hapticsEnabled}
                         onChange={setGramsCount}
                       />
                     )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic(10, hapticsEnabled);
+                        setShowScanner(true);
+                      }}
+                      className="flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 text-xs font-extrabold text-emerald-300 transition hover:bg-emerald-500/20 active:scale-95"
+                    >
+                      <Plus className="h-3.5 w-3.5" strokeWidth={2.8} />
+                      <span>Scan Another Ingredient</span>
+                    </button>
+                  </div>
+                )}
+
+                {/* Multi-Item Continuous Barcode Tray */}
+                {batchItems.length > 0 && (
+                  <div className="space-y-2.5 rounded-xl border border-emerald-500/30 bg-zinc-900/90 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <Layers className="h-4 w-4 text-emerald-400" />
+                        <span className="text-xs font-extrabold uppercase tracking-wider text-emerald-300">
+                          Scanned Ingredients ({batchItems.length})
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 p-0.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic(6, hapticsEnabled);
+                            setBatchLogMode('combined');
+                          }}
+                          className={`rounded-md px-2 py-1 text-[10px] font-extrabold transition ${
+                            batchLogMode === 'combined'
+                              ? 'bg-emerald-500 text-zinc-950'
+                              : 'text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          1 Combined Meal
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic(6, hapticsEnabled);
+                            setBatchLogMode('separate');
+                          }}
+                          className={`rounded-md px-2 py-1 text-[10px] font-extrabold transition ${
+                            batchLogMode === 'separate'
+                              ? 'bg-emerald-500 text-zinc-950'
+                              : 'text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          Separate ({batchItems.length})
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      {batchItems.map((item) => (
+                        <div
+                          key={item.id}
+                          className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-950/90 p-2.5"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <p className="truncate text-xs font-bold text-white">
+                                  {item.name || `Barcode ${item.barcode}`}
+                                </p>
+                                {item.product?.isCustom ? (
+                                  <span className="shrink-0 rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300">
+                                    Saved
+                                  </span>
+                                ) : item.product?.dataSource === 'usda' ? (
+                                  <span className="shrink-0 rounded-full border border-sky-500/35 bg-sky-500/15 px-1.5 py-0.5 text-[9px] font-bold text-sky-300">
+                                    USDA
+                                  </span>
+                                ) : item.product?.dataSource === 'openfoodfacts' ? (
+                                  <span className="shrink-0 rounded-full bg-zinc-800 px-1.5 py-0.5 text-[9px] font-bold text-zinc-300">
+                                    OFF
+                                  </span>
+                                ) : null}
+                              </div>
+                              <p className="mt-0.5 text-[11px] font-bold tabular-nums text-zinc-400">
+                                {item.calories} kcal ·{' '}
+                                <span className="text-emerald-300">{item.protein}g P</span> ·{' '}
+                                <span className="text-sky-300">{item.carbs}g C</span> ·{' '}
+                                <span className="text-amber-300">{item.fat}g F</span>
+                              </p>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                triggerHaptic(8, hapticsEnabled);
+                                setBatchItems((prev) => {
+                                  const remaining = prev.filter((x) => x.id !== item.id);
+                                  if (remaining.length === 0) {
+                                    setHasCustomBatchName(false);
+                                    setName('');
+                                    setCalories(0);
+                                    setProtein(0);
+                                    setCarbs(0);
+                                    setFat(0);
+                                    setServingLabel('1 serving');
+                                    setNotes('');
+                                  }
+                                  return remaining;
+                                });
+                              }}
+                              aria-label={`Remove ${item.name || item.barcode}`}
+                              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-800 hover:text-rose-400"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+
+                          {item.product ? (
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate text-[10px] text-zinc-500">
+                                1 serving = {item.product.servingSizeLabel}
+                              </span>
+                              <div className="flex shrink-0 items-stretch overflow-hidden rounded-lg border border-zinc-700 bg-zinc-900 focus-within:border-emerald-500">
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  aria-label={`Portion for ${item.name}`}
+                                  value={item.amountDraft}
+                                  onFocus={(e) => e.currentTarget.select()}
+                                  onChange={(e) => {
+                                    const raw = e.target.value;
+                                    const parsed = Number(raw);
+                                    if (
+                                      raw.trim() !== '' &&
+                                      raw !== '.' &&
+                                      Number.isFinite(parsed) &&
+                                      parsed > 0
+                                    ) {
+                                      handleUpdateBatchItemScale(
+                                        item.id,
+                                        item.scaleUnit,
+                                        parsed,
+                                        raw
+                                      );
+                                    } else {
+                                      setBatchItems((prev) =>
+                                        prev.map((x) =>
+                                          x.id === item.id ? { ...x, amountDraft: raw } : x
+                                        )
+                                      );
+                                    }
+                                  }}
+                                  onBlur={() => {
+                                    const parsed = Number(item.amountDraft);
+                                    const fallback =
+                                      item.scaleUnit === 'servings'
+                                        ? item.servingsCount
+                                        : item.gramsCount;
+                                    const valid =
+                                      Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+                                    handleUpdateBatchItemScale(
+                                      item.id,
+                                      item.scaleUnit,
+                                      valid,
+                                      String(valid)
+                                    );
+                                  }}
+                                  className="w-14 bg-transparent px-2 py-1 text-right text-xs font-extrabold tabular-nums text-white outline-none"
+                                />
+                                <select
+                                  aria-label={`Unit for ${item.name}`}
+                                  value={item.scaleUnit}
+                                  onChange={(e) =>
+                                    handleUpdateBatchItemScale(
+                                      item.id,
+                                      e.target.value as 'servings' | 'grams'
+                                    )
+                                  }
+                                  className="border-l border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] font-bold text-emerald-300 outline-none"
+                                >
+                                  <option value="servings" className="bg-zinc-900 text-white">
+                                    Servings
+                                  </option>
+                                  <option value="grams" className="bg-zinc-900 text-white">
+                                    Grams
+                                  </option>
+                                </select>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="space-y-1.5 rounded-lg border border-amber-500/30 bg-amber-500/5 p-2">
+                              <p className="text-[10px] font-semibold text-amber-300">
+                                Unknown barcode {item.barcode} — enter macros (auto-saves code):
+                              </p>
+                              <input
+                                type="text"
+                                value={item.name}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setBatchItems((prev) =>
+                                    prev.map((x) => (x.id === item.id ? { ...x, name: val } : x))
+                                  );
+                                }}
+                                placeholder="Item name (e.g. Thick-Cut Bacon)"
+                                className="h-8 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 text-xs text-white placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
+                              />
+                              <div className="grid grid-cols-4 gap-1.5">
+                                <input
+                                  type="number"
+                                  inputMode="decimal"
+                                  placeholder="kcal"
+                                  value={item.calories || ''}
+                                  onChange={(e) => {
+                                    const v = Math.max(0, Number(e.target.value) || 0);
+                                    setBatchItems((prev) =>
+                                      prev.map((x) =>
+                                        x.id === item.id ? { ...x, calories: v } : x
+                                      )
+                                    );
+                                  }}
+                                  className="h-8 rounded-lg border border-zinc-700 bg-zinc-950 px-2 text-xs font-bold tabular-nums text-white outline-none"
+                                />
+                                <input
+                                  type="number"
+                                  inputMode="decimal"
+                                  placeholder="P (g)"
+                                  value={item.protein || ''}
+                                  onChange={(e) => {
+                                    const v = Math.max(0, Number(e.target.value) || 0);
+                                    setBatchItems((prev) =>
+                                      prev.map((x) =>
+                                        x.id === item.id ? { ...x, protein: v } : x
+                                      )
+                                    );
+                                  }}
+                                  className="h-8 rounded-lg border border-zinc-700 bg-zinc-950 px-2 text-xs font-bold tabular-nums text-emerald-300 outline-none"
+                                />
+                                <input
+                                  type="number"
+                                  inputMode="decimal"
+                                  placeholder="C (g)"
+                                  value={item.carbs || ''}
+                                  onChange={(e) => {
+                                    const v = Math.max(0, Number(e.target.value) || 0);
+                                    setBatchItems((prev) =>
+                                      prev.map((x) => (x.id === item.id ? { ...x, carbs: v } : x))
+                                    );
+                                  }}
+                                  className="h-8 rounded-lg border border-zinc-700 bg-zinc-950 px-2 text-xs font-bold tabular-nums text-sky-300 outline-none"
+                                />
+                                <input
+                                  type="number"
+                                  inputMode="decimal"
+                                  placeholder="F (g)"
+                                  value={item.fat || ''}
+                                  onChange={(e) => {
+                                    const v = Math.max(0, Number(e.target.value) || 0);
+                                    setBatchItems((prev) =>
+                                      prev.map((x) => (x.id === item.id ? { ...x, fat: v } : x))
+                                    );
+                                  }}
+                                  className="h-8 rounded-lg border border-zinc-700 bg-zinc-950 px-2 text-xs font-bold tabular-nums text-amber-300 outline-none"
+                                />
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic(10, hapticsEnabled);
+                          setShowScanner(true);
+                        }}
+                        className="flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 text-xs font-extrabold text-emerald-300 transition hover:bg-emerald-500/20 active:scale-95"
+                      >
+                        <Plus className="h-3.5 w-3.5" strokeWidth={2.8} />
+                        <span>Scan More Items</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic(8, hapticsEnabled);
+                          setBatchItems([]);
+                          setHasCustomBatchName(false);
+                          setName('');
+                          setCalories(0);
+                          setProtein(0);
+                          setCarbs(0);
+                          setFat(0);
+                          setServingLabel('1 serving');
+                          setNotes('');
+                        }}
+                        className="min-h-[38px] rounded-xl border border-zinc-800 bg-zinc-950 px-3 text-xs font-bold text-zinc-400 transition hover:text-zinc-200"
+                      >
+                        Clear
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -1088,8 +1757,15 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                   id="food-name"
                   type="text"
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="e.g. Grilled Chicken Bowl"
+                  onChange={(e) => {
+                    if (batchItems.length > 0) {
+                      setHasCustomBatchName(e.target.value.trim().length > 0);
+                    }
+                    setName(e.target.value);
+                  }}
+                  placeholder={
+                    batchItems.length > 0 ? 'e.g. Breakfast Sandwich' : 'e.g. Grilled Chicken Bowl'
+                  }
                   className="min-h-[46px] w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 text-sm font-semibold text-white placeholder:font-normal placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
                 />
               </div>
@@ -1184,19 +1860,87 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
                   <label
-                    htmlFor="serving-label"
+                    htmlFor={product ? 'portion-amount-input' : 'serving-label'}
                     className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-zinc-400"
                   >
                     Portion
                   </label>
-                  <input
-                    id="serving-label"
-                    type="text"
-                    value={servingLabel}
-                    onChange={(e) => setServingLabel(e.target.value)}
-                    placeholder="e.g. 1 bowl"
-                    className="min-h-[44px] w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 text-xs text-white placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
-                  />
+                  {product ? (
+                    <div>
+                      <div className="flex min-h-[44px] items-stretch overflow-hidden rounded-xl border border-zinc-700 bg-zinc-950 focus-within:border-emerald-500">
+                        <input
+                          id="portion-amount-input"
+                          type="text"
+                          inputMode="decimal"
+                          value={portionAmountDraft}
+                          onFocus={(e) => {
+                            setIsPortionInputFocused(true);
+                            e.currentTarget.select();
+                          }}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            setPortionAmountDraft(raw);
+                            if (raw.trim() === '' || raw === '.') return;
+                            const parsed = Number(raw);
+                            if (Number.isFinite(parsed) && parsed > 0) {
+                              if (scaleUnit === 'servings') {
+                                setServingsCount(Math.min(50, Math.round(parsed * 100) / 100));
+                              } else {
+                                setGramsCount(Math.min(5000, round1(parsed)));
+                              }
+                            }
+                          }}
+                          onBlur={() => {
+                            setIsPortionInputFocused(false);
+                            const parsed = Number(portionAmountDraft);
+                            if (!Number.isFinite(parsed) || parsed <= 0) {
+                              setPortionAmountDraft(
+                                String(scaleUnit === 'servings' ? servingsCount : gramsCount)
+                              );
+                            } else if (scaleUnit === 'servings') {
+                              const clamped = Math.min(50, Math.max(0.05, Math.round(parsed * 100) / 100));
+                              setServingsCount(clamped);
+                              setPortionAmountDraft(String(clamped));
+                            } else {
+                              const clamped = Math.min(5000, Math.max(1, round1(parsed)));
+                              setGramsCount(clamped);
+                              setPortionAmountDraft(String(clamped));
+                            }
+                          }}
+                          className="min-w-0 flex-1 bg-transparent px-3 text-xs font-bold tabular-nums text-white outline-none"
+                        />
+                        <select
+                          aria-label="Portion unit"
+                          value={scaleUnit}
+                          onChange={(e) =>
+                            handleScaleUnitChange(e.target.value as 'servings' | 'grams')
+                          }
+                          className="shrink-0 border-l border-zinc-800 bg-zinc-900 px-2.5 text-xs font-bold text-emerald-300 outline-none"
+                        >
+                          <option value="servings" className="bg-zinc-900 text-white">
+                            Servings
+                          </option>
+                          <option value="grams" className="bg-zinc-900 text-white">
+                            Grams
+                          </option>
+                        </select>
+                      </div>
+                      <p className="mt-1 truncate text-[10px] text-zinc-500">
+                        {product.isCustom && product.servingGrams === null && scaleUnit === 'grams'
+                          ? 'Base: 100g (tap Edit to add serving g)'
+                          : servingLabel}
+                      </p>
+                    </div>
+                  ) : (
+                    <input
+                      id="serving-label"
+                      type="text"
+                      value={servingLabel}
+                      onChange={(e) => setServingLabel(e.target.value)}
+                      placeholder="e.g. 1 bowl"
+                      className="min-h-[44px] w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 text-xs text-white placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
+                    />
+                  )}
                 </div>
 
                 <div>
@@ -1300,7 +2044,13 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                 } flex min-h-[54px] items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-base font-extrabold text-zinc-950 shadow-md shadow-emerald-500/20 transition hover:bg-emerald-400 active:scale-[0.98] disabled:bg-zinc-800 disabled:text-zinc-500 disabled:shadow-none`}
               >
                 <Check className="h-5 w-5" strokeWidth={3} />
-                <span>{editingEntry ? 'Save Changes' : 'Log Food'}</span>
+                <span>
+                  {editingEntry
+                    ? 'Save Changes'
+                    : batchItems.length > 1 && batchLogMode === 'separate'
+                      ? `Log ${batchItems.length} Foods`
+                      : 'Log Food'}
+                </span>
               </button>
             </div>
               </>
@@ -1313,9 +2063,12 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
         <Suspense fallback={null}>
           <LazyBarcodeScannerModal
             open={showScanner}
+            soundEnabled={soundEnabled}
             hapticsEnabled={hapticsEnabled}
+            existingBatchCount={batchItems.length > 0 ? batchItems.length : product ? 1 : 0}
             onClose={() => setShowScanner(false)}
             onDetected={(code) => void handleLookupBarcode(code)}
+            onBatchComplete={handleBatchComplete}
           />
         </Suspense>
       )}

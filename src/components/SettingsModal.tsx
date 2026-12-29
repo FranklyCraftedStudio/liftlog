@@ -53,6 +53,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [apiUrl, setApiUrl] = useState(settings.apiUrl);
   const [geminiApiKey, setGeminiApiKey] = useState(settings.geminiApiKey);
   const [showGeminiKey, setShowGeminiKey] = useState(false);
+  const [usdaApiKey, setUsdaApiKey] = useState(settings.usdaApiKey ?? '');
+  const [showUsdaKey, setShowUsdaKey] = useState(false);
   const [calorieTarget, setCalorieTarget] = useState(settings.calorieTarget);
   const [proteinTarget, setProteinTarget] = useState(settings.proteinTarget);
   const [defaultRestSeconds, setDefaultRestSeconds] = useState(settings.defaultRestSeconds);
@@ -65,6 +67,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (open) {
       setApiUrl(settings.apiUrl);
       setGeminiApiKey(settings.geminiApiKey);
+      setUsdaApiKey(settings.usdaApiKey ?? '');
       setCalorieTarget(settings.calorieTarget);
       setProteinTarget(settings.proteinTarget);
       setDefaultRestSeconds(settings.defaultRestSeconds);
@@ -82,6 +85,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     onSave({
       apiUrl: apiUrl.trim(),
       geminiApiKey: geminiApiKey.trim(),
+      usdaApiKey: usdaApiKey.trim(),
       calorieTarget: Math.max(500, Math.round(calorieTarget || 2200)),
       proteinTarget: Math.max(20, Math.round(proteinTarget || 150)),
       defaultRestSeconds,
@@ -256,6 +260,62 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <p className="mt-1.5 text-xs leading-relaxed text-zinc-500">
               Stays on your device only. Powers Photo AI &amp; Describe Meal (Barcode scanning is
               always free without a key).
+            </p>
+          </div>
+
+          {/* Optional USDA FoodData Central API Key */}
+          <div>
+            <div className="mb-1.5 flex items-center justify-between">
+              <label
+                htmlFor="usda-key-input"
+                className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400"
+              >
+                <KeyRound className="h-3.5 w-3.5 text-emerald-400" />
+                <span>USDA FoodData Central Key (Optional)</span>
+              </label>
+              <a
+                href="https://fdc.nal.usda.gov/api-key-signup.html"
+                target="_blank"
+                rel="noreferrer"
+                className="text-[11px] font-semibold text-emerald-400 underline underline-offset-2"
+              >
+                Get Free Key
+              </a>
+            </div>
+
+            <div className="flex gap-2">
+              <div className="relative min-w-0 flex-1">
+                <input
+                  id="usda-key-input"
+                  type={showUsdaKey ? 'text' : 'password'}
+                  autoComplete="off"
+                  value={usdaApiKey}
+                  onChange={(e) => setUsdaApiKey(e.target.value)}
+                  placeholder="Uses built-in DEMO_KEY when blank"
+                  className="min-h-[48px] w-full rounded-xl border border-zinc-700 bg-zinc-950 pl-3.5 pr-11 text-sm text-white placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowUsdaKey((v) => !v)}
+                  aria-label={showUsdaKey ? 'Hide USDA key' : 'Show USDA key'}
+                  className="absolute right-1.5 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-zinc-400 hover:text-white"
+                >
+                  {showUsdaKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+              {usdaApiKey && (
+                <button
+                  type="button"
+                  onClick={() => setUsdaApiKey('')}
+                  className="min-h-[48px] shrink-0 rounded-xl border border-zinc-700 bg-zinc-800 px-3 text-xs font-bold text-zinc-200 transition active:scale-95"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            <p className="mt-1.5 text-xs leading-relaxed text-zinc-500">
+              Works out of the box without a key (plus local barcode caching). Add a free USDA key
+              for 1,000 US barcode lookups/hr.
             </p>
           </div>
 

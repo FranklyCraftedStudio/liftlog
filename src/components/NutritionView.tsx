@@ -184,7 +184,7 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
     }
   }, [latestWeight?.weight, showWeightEditor]);
 
-  const localTotals = todayEntries.reduce(
+  const rawLocalTotals = todayEntries.reduce(
     (acc, e) => ({
       calories: acc.calories + e.payload.calories,
       protein: acc.protein + e.payload.protein,
@@ -193,6 +193,12 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
     }),
     { calories: 0, protein: 0, carbs: 0, fat: 0 }
   );
+  const localTotals = {
+    calories: Math.round(rawLocalTotals.calories),
+    protein: Math.round(rawLocalTotals.protein * 10) / 10,
+    carbs: Math.round(rawLocalTotals.carbs * 10) / 10,
+    fat: Math.round(rawLocalTotals.fat * 10) / 10,
+  };
 
   const useSheetFallback =
     todayEntries.length === 0 && Boolean(sheetDaySummary && sheetDaySummary.meals > 0);
