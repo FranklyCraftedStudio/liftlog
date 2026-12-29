@@ -24,8 +24,11 @@ interface SettingsModalProps {
   lastSyncAt: string | null;
   savedMealsCount: number;
   customBarcodesCount: number;
+  sheetSchemaVersion: number | null;
+  isSyncing: boolean;
   onClose: () => void;
   onSave: (next: AppSettings) => void;
+  onTestSheetUrl: (candidateUrl: string) => void;
   onExportBackup: () => void;
   onImportBackup: (file: File) => void;
 }
@@ -37,8 +40,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   lastSyncAt,
   savedMealsCount,
   customBarcodesCount,
+  sheetSchemaVersion,
+  isSyncing,
   onClose,
   onSave,
+  onTestSheetUrl,
   onExportBackup,
   onImportBackup,
 }) => {
@@ -166,6 +172,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <p className="mt-1.5 text-xs leading-relaxed text-zinc-500">
               Stored privately in your phone&apos;s local storage. Leave empty for Local Mode.
             </p>
+            {apiUrl.trim() && (
+              <div className="mt-2 space-y-2">
+                {sheetSchemaVersion === 1 && (
+                  <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-200">
+                    <strong>Older Apps Script deployment detected:</strong> Your Sheet URL responded,
+                    but Google is still serving an old version without{' '}
+                    <code>Nutrition_Log</code>. In Google Sheets →{' '}
+                    <strong>Extensions &gt; Apps Script</strong>, paste the latest{' '}
+                    <code>Code.gs</code>, then click{' '}
+                    <strong>Deploy &gt; Manage deployments &gt; Edit (pencil) &gt; Version: New version &gt; Deploy</strong>.
+                  </div>
+                )}
+                <button
+                  type="button"
+                  disabled={isSyncing}
+                  onClick={() => onTestSheetUrl(apiUrl.trim())}
+                  className="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 text-xs font-extrabold text-emerald-300 transition active:scale-95 disabled:opacity-50"
+                >
+                  <span>
+                    {isSyncing
+                      ? 'Connecting & Creating Sheet Tabs...'
+                      : 'Test Connection & Create Nutrition_Log Tab'}
+                  </span>
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Gemini API Key for Food Photo & Meal Description AI */}

@@ -36,10 +36,12 @@ import type {
   BarcodeProduct,
   LiftLogBackupData,
   LogSetPayload,
+  MealCategory,
   MiscSyncPayload,
   NutritionDeletePayload,
   NutritionLogEntry,
   NutritionLogPayload,
+  NutritionSource,
   NutritionUpdatePayload,
   OfflineMiscEntry,
   OfflineNutritionEntry,
@@ -160,6 +162,7 @@ export function App() {
     getTodayISO()
   );
   const [editingMealEntry, setEditingMealEntry] = useState<NutritionLogEntry | null>(null);
+  const [sheetSchemaVersion, setSheetSchemaVersion] = useState<number | null>(null);
   const [weeklyStats, setWeeklyStats] = useState<WeeklyStatsData | null>(() =>
     loadSettings().apiUrl.trim() ? loadCachedStats() : null
   );
@@ -441,7 +444,7 @@ export function App() {
 
   // Retry pending offline payloads (workouts, nutrition logs, weight, steps, burns, edits/deletes)
   const retryOfflineQueue = useCallback(
-    async (silent = false) => {
+    async (silent = false, overrideUrl?: string) => {
       if (retryingRef.current) return;
       const currentPending = loadOfflineQueue();
       const currentPendingMeals = loadOfflineNutrition();
@@ -454,7 +457,7 @@ export function App() {
         return;
       }
 
-      const trimmedUrl = settings.apiUrl.trim();
+      const trimmedUrl = (overrideUrl !== undefined ? overrideUrl : settings.apiUrl).trim();
       if (!trimmedUrl) {
         setOfflineQueue([]);
         setOfflineNutrition([]);
@@ -637,12 +640,207 @@ export function App() {
           setExercises(data.exercises);
         }
         if (!targetUrl.trim()) {
+          setSheetSchemaVersion(null);
           setWeeklyStats(null);
           clearCachedStats();
           saveCachedQueue([]);
-        } else if (data.stats) {
-          setWeeklyStats(data.stats);
-          setLocallyAuthoritativeDates([]);
+        } else {
+          setSheetSchemaVersion(data.schemaVersion ?? 1);
+          if (data.stats) {
+            setWeeklyStats(data.stats);
+            setLocallyAuthoritativeDates([]);
+          }
+        }
+
+        // Merge multi-day individual meals, workouts, weights, steps & burns from Google Sheets
+        if (targetUrl.trim() && data.history) {
+          const hist = data.history;
+
+          if (hist.meals && hist.meals.length > 0) {
+            setNutritionLog((prev) => {
+              const additions: NutritionLogEntry[] = [];
+              for (const rm of hist.meals!) {
+                const exists = prev.some(
+                  (e) =>
+                    e.localId === rm.entryId ||
+                    e.payload.entryId === rm.entryId ||
+                    (rm.row !== undefined &&
+                      e.row === rm.row &&
+                      e.payload.date === rm.date &&
+                      e.payload.name === rm.name) ||
+                    (e.payload.date === rm.date &&
+                      e.payload.name.trim().toLowerCase() === rm.name.trim().toLowerCase() &&
+                      e.payload.calories === rm.calories &&
+                      e.payload.time === rm.time)
+                );
+                if (!exists) {
+                  const validMeal: MealCategory = (
+                    ['Breakfast', 'Lunch', 'Dinner', 'Snack'] as const
+                  ).includes(rm.meal as MealCategory)
+                    ? (rm.meal as MealCategory)
+                    : 'Snack';
+                  const validSource: NutritionSource = (
+                    ['photo', 'text', 'barcode', 'manual', 'saved'] as const
+                  ).includes(rm.source as NutritionSource)
+                    ? (rm.source as NutritionSource)
+                    : 'manual';
+
+                  additions.push({
+                    localId: rm.entryId,
+                    loggedAt: `${rm.date}T12:00:00.000Z`,
+                    status: 'synced',
+                    tab: 'Nutrition_Log',
+                    row: rm.row,
+                    payload: {
+                      type: 'nutrition',
+                      entryId: rm.entryId,
+                      date: rm.date,
+                      time: rm.time,
+                      meal: validMeal,
+                      name: rm.name,
+                      calories: rm.calories,
+                      protein: rm.protein,
+                      carbs: rm.carbs,
+                      fat: rm.fat,
+                      servingLabel: rm.servingLabel,
+                      source: validSource,
+                      notes: rm.notes,
+                    },
+                  });
+                }
+              }
+              return additions.length > 0 ? [...prev, ...additions] : prev;
+            });
+          }
+
+          if (hist.lifts && hist.lifts.length > 0) {
+            setSessionLog((prev) => {
+              const additions: SessionLogEntry[] = [];
+              for (const rl of hist.lifts!) {
+                const exists = prev.some(
+                  (e) =>
+                    (e.tab === rl.tab && e.row === rl.row) ||
+                    (e.payload.date === rl.date &&
+                      e.payload.exercise.trim().toLowerCase() ===
+                        rl.exercise.trim().toLowerCase() &&
+                      e.payload.sets === rl.sets &&
+                      e.payload.reps === rl.reps &&
+                      e.payload.weight === rl.weight)
+                );
+                if (!exists) {
+                  additions.push({
+                    localId: `sheet-lift-${rl.tab}-${rl.row}`,
+                    loggedAt: `${rl.date}T12:00:00.000Z`,
+                    status: 'synced',
+                    tab: rl.tab,
+                    row: rl.row,
+                    payload: {
+                      queueId: '',
+                      date: rl.date,
+                      muscleGroup: rl.muscleGroup,
+                      exercise: rl.exercise,
+                      sets: rl.sets,
+                      reps: rl.reps,
+                      weight: rl.weight,
+                      rir: rl.rir,
+                      notes: rl.notes,
+                    },
+                  });
+                }
+              }
+              return additions.length > 0 ? [...prev, ...additions] : prev;
+            });
+          }
+
+          if (hist.weights && hist.weights.length > 0) {
+            setWeightLog((prev) => {
+              const seen = new Set(prev.map((w) => w.date));
+              const additions: WeightLogEntry[] = [];
+              for (const rw of hist.weights!) {
+                if (!seen.has(rw.date)) {
+                  seen.add(rw.date);
+                  additions.push({
+                    date: rw.date,
+                    weight: rw.weight,
+                    notes: rw.notes,
+                    loggedAt: `${rw.date}T08:00:00.000Z`,
+                    status: 'synced',
+                    tab: rw.tab,
+                  });
+                }
+              }
+              if (additions.length === 0) return prev;
+              return [...prev, ...additions].sort((a, b) => b.date.localeCompare(a.date));
+            });
+          }
+
+          if (hist.steps && hist.steps.length > 0) {
+            setStepsByDate((prev) => {
+              let changed = false;
+              const next = { ...prev };
+              for (const rs of hist.steps!) {
+                const cur = next[rs.date];
+                if (!cur || rs.steps > cur.steps) {
+                  changed = true;
+                  next[rs.date] = {
+                    date: rs.date,
+                    steps: rs.steps,
+                    caloriesBurned: rs.caloriesBurned,
+                    updatedAt: `${rs.date}T12:00:00.000Z`,
+                    status: 'synced',
+                  };
+                }
+              }
+              return changed ? next : prev;
+            });
+          }
+
+          if (hist.activities && hist.activities.length > 0) {
+            const deletedSet = new Set(loadDeletedActivityKeys());
+            setActivityBurnLog((prev) => {
+              const additions: ActivityBurnEntry[] = [];
+              for (const ra of hist.activities!) {
+                const valSig = makeActivitySignature(
+                  ra.date,
+                  ra.activity,
+                  ra.durationMinutes,
+                  ra.caloriesBurned
+                );
+                if (deletedSet.has(`id:${ra.entryId}`) || deletedSet.has(valSig)) continue;
+                const exists = prev.some(
+                  (a) =>
+                    a.localId === ra.entryId ||
+                    a.payload.entryId === ra.entryId ||
+                    (a.payload.date === ra.date &&
+                      a.payload.activity === ra.activity &&
+                      a.payload.durationMinutes === ra.durationMinutes &&
+                      a.payload.caloriesBurned === ra.caloriesBurned)
+                );
+                if (!exists) {
+                  additions.push({
+                    localId: ra.entryId,
+                    loggedAt: `${ra.date}T12:00:00.000Z`,
+                    status: 'synced',
+                    row: ra.row,
+                    payload: {
+                      type: 'activity',
+                      entryId: ra.entryId,
+                      date: ra.date,
+                      activity: (ra.activity as ActivityBurnPayload['activity']) || 'Custom',
+                      durationMinutes: ra.durationMinutes,
+                      intensity: 'Moderate',
+                      caloriesBurned: ra.caloriesBurned,
+                      weightUsed: 200,
+                      countInBudget: ra.countInBudget,
+                      source: ra.source === 'ai' ? 'ai' : 'manual',
+                      notes: ra.notes ?? '',
+                    },
+                  });
+                }
+              }
+              return additions.length > 0 ? [...prev, ...additions] : prev;
+            });
+          }
         }
         if (data.savedMeals && data.savedMeals.length > 0) {
           setSavedMeals((prev) => {
@@ -665,12 +863,19 @@ export function App() {
         setHasLoadedOnce(true);
 
         if (announce) {
-          showToast(
-            targetUrl.trim() === ''
-              ? 'Local Mode active'
-              : `Synced ${data.queue.length} queued set${data.queue.length === 1 ? '' : 's'}`,
-            'info'
-          );
+          if (targetUrl.trim() === '') {
+            showToast('Local Mode active', 'info');
+          } else if ((data.schemaVersion ?? 1) < 2) {
+            showToast(
+              'Connected to Sheet — redeploy Code.gs (New version) to create Nutrition_Log',
+              'warning'
+            );
+          } else {
+            showToast(
+              `Synced Sheet ✓ (Nutrition_Log ready · ${data.queue.length} queued)`,
+              'success'
+            );
+          }
         }
       } catch (err) {
         setHasLoadedOnce(true);
@@ -904,14 +1109,149 @@ export function App() {
     [hrStatus, settings, showToast, startRestTimer]
   );
 
+  // Promote any "Local" (status === 'mock') logs into pending sync queues when a Sheet URL is connected
+  const promoteLocalLogsForCloudSync = useCallback((): number => {
+    let promoted = 0;
+
+    const curMeals = loadNutritionLog();
+    const localMeals = curMeals.filter((m) => m.status === 'mock');
+    if (localMeals.length > 0) {
+      const existingOffline = loadOfflineNutrition();
+      const offlineIds = new Set(existingOffline.map((o) => o.localId));
+      const newOfflineMeals: OfflineNutritionEntry[] = [...existingOffline];
+      for (const m of localMeals) {
+        if (!offlineIds.has(m.localId)) {
+          promoted += 1;
+          newOfflineMeals.push({
+            localId: m.localId,
+            queuedAt: new Date().toISOString(),
+            payload: { ...m.payload, entryId: m.payload.entryId ?? m.localId },
+          });
+        }
+      }
+      saveOfflineNutrition(newOfflineMeals);
+      setOfflineNutrition(newOfflineMeals);
+      setNutritionLog((prev) =>
+        prev.map((m) => (m.status === 'mock' ? { ...m, status: 'pending', tab: undefined } : m))
+      );
+    }
+
+    const curSets = loadSessionLog();
+    const localSets = curSets.filter((s) => s.status === 'mock');
+    if (localSets.length > 0) {
+      const existingOfflineSets = loadOfflineQueue();
+      const setIds = new Set(existingOfflineSets.map((o) => o.localId));
+      const newOfflineSets: OfflineQueueEntry[] = [...existingOfflineSets];
+      for (const s of localSets) {
+        if (!setIds.has(s.localId)) {
+          promoted += 1;
+          newOfflineSets.push({
+            localId: s.localId,
+            queuedAt: new Date().toISOString(),
+            payload: s.payload,
+          });
+        }
+      }
+      saveOfflineQueue(newOfflineSets);
+      setOfflineQueue(newOfflineSets);
+      setSessionLog((prev) =>
+        prev.map((s) => (s.status === 'mock' ? { ...s, status: 'pending', tab: undefined } : s))
+      );
+    }
+
+    const newMisc: OfflineMiscEntry[] = [...loadOfflineMisc()];
+    let miscChanged = false;
+
+    for (const w of loadWeightLog()) {
+      if (w.status === 'mock') {
+        promoted += 1;
+        miscChanged = true;
+        newMisc.push({
+          id: makeLocalId(),
+          queuedAt: new Date().toISOString(),
+          payload: { type: 'weight', date: w.date, weight: w.weight, notes: w.notes ?? '' },
+        });
+      }
+    }
+    if (miscChanged) {
+      setWeightLog((prev) =>
+        prev.map((w) => (w.status === 'mock' ? { ...w, status: 'pending' } : w))
+      );
+    }
+
+    const stepsMap = loadStepsLog();
+    let stepsChanged = false;
+    for (const dateKey of Object.keys(stepsMap)) {
+      const st = stepsMap[dateKey];
+      if (st?.status === 'mock' && st.steps > 0) {
+        promoted += 1;
+        miscChanged = true;
+        stepsChanged = true;
+        newMisc.push({
+          id: makeLocalId(),
+          queuedAt: new Date().toISOString(),
+          payload: {
+            type: 'steps',
+            date: st.date,
+            steps: st.steps,
+            caloriesBurned: st.caloriesBurned,
+            weightUsed: 200,
+            source: 'manual',
+          },
+        });
+      }
+    }
+    if (stepsChanged) {
+      setStepsByDate((prev) => {
+        const next = { ...prev };
+        for (const k of Object.keys(next)) {
+          if (next[k]?.status === 'mock') next[k] = { ...next[k], status: 'pending' };
+        }
+        return next;
+      });
+    }
+
+    const acts = loadActivityBurnLog();
+    let actsChanged = false;
+    for (const a of acts) {
+      if (a.status === 'mock') {
+        promoted += 1;
+        miscChanged = true;
+        actsChanged = true;
+        newMisc.push({
+          id: makeLocalId(),
+          localId: a.localId,
+          queuedAt: new Date().toISOString(),
+          payload: { ...a.payload, entryId: a.payload.entryId ?? a.localId },
+        });
+      }
+    }
+    if (actsChanged) {
+      setActivityBurnLog((prev) =>
+        prev.map((a) => (a.status === 'mock' ? { ...a, status: 'pending' } : a))
+      );
+    }
+
+    if (miscChanged) {
+      saveOfflineMisc(newMisc);
+      setOfflineMisc(newMisc);
+    }
+
+    return promoted;
+  }, []);
+
   const handleRefresh = useCallback(() => {
     triggerHaptic(12, settings.hapticsEnabled);
-    if (
-      (offlineQueue.length > 0 || offlineNutrition.length > 0 || offlineMisc.length > 0) &&
-      !isMockMode &&
-      isOnline
-    ) {
-      void retryOfflineQueue(true);
+    if (!isMockMode && isOnline) {
+      const promoted = promoteLocalLogsForCloudSync();
+      if (
+        promoted > 0 ||
+        offlineQueue.length > 0 ||
+        offlineNutrition.length > 0 ||
+        offlineMisc.length > 0
+      ) {
+        void retryOfflineQueue(true);
+      }
     }
     void syncQueue(settings.apiUrl, true);
   }, [
@@ -920,6 +1260,7 @@ export function App() {
     offlineMisc.length,
     offlineNutrition.length,
     offlineQueue.length,
+    promoteLocalLogsForCloudSync,
     retryOfflineQueue,
     settings.apiUrl,
     settings.hapticsEnabled,
@@ -969,18 +1310,41 @@ export function App() {
 
   const handleSaveSettings = useCallback(
     (next: AppSettings) => {
-      const urlChanged = next.apiUrl.trim() !== settings.apiUrl.trim();
+      const trimmedNext = next.apiUrl.trim();
+      const urlChanged = trimmedNext !== settings.apiUrl.trim();
       setSettings(next);
       saveSettings(next);
       showToast(
-        next.apiUrl.trim() === '' ? 'Settings saved (Local Mode)' : 'Settings saved',
+        trimmedNext === '' ? 'Settings saved (Local Mode)' : 'Settings saved',
         'success'
       );
-      if (urlChanged) {
-        void syncQueue(next.apiUrl, true);
+      if (trimmedNext) {
+        const promoted = promoteLocalLogsForCloudSync();
+        if (urlChanged || promoted > 0) {
+          void syncQueue(trimmedNext, true).then(() => {
+            void retryOfflineQueue(false, trimmedNext);
+          });
+        }
+      } else if (urlChanged) {
+        void syncQueue('', true);
       }
     },
-    [settings.apiUrl, showToast, syncQueue]
+    [promoteLocalLogsForCloudSync, retryOfflineQueue, settings.apiUrl, showToast, syncQueue]
+  );
+
+  const handleTestSheetUrl = useCallback(
+    (candidateUrl: string) => {
+      const trimmed = candidateUrl.trim();
+      if (!trimmed) return;
+      const nextSettings = { ...settings, apiUrl: trimmed };
+      setSettings(nextSettings);
+      saveSettings(nextSettings);
+      promoteLocalLogsForCloudSync();
+      void syncQueue(trimmed, true).then(() => {
+        void retryOfflineQueue(false, trimmed);
+      });
+    },
+    [promoteLocalLogsForCloudSync, retryOfflineQueue, settings, syncQueue]
   );
 
   const handleClearSession = useCallback(() => {
@@ -2075,6 +2439,9 @@ export function App() {
 
               <NutritionView
                 entries={nutritionLog}
+                sessionEntries={sessionLog}
+                weightLog={weightLog}
+                dailyNutritionStats={weeklyStats?.dailyNutrition}
                 savedMeals={savedMeals}
                 selectedDate={selectedNutritionDate}
                 sheetDaySummary={selectedDaySheetSummary}
@@ -2126,14 +2493,28 @@ export function App() {
               isSyncing={isSyncing}
               onRefresh={handleRefresh}
               onCopyRecap={handleCopyRecap}
+              onSelectDate={(iso) => {
+                triggerHaptic(8, settings.hapticsEnabled);
+                setSelectedNutritionDate(iso);
+                setActiveTab('nutrition');
+              }}
             />
           ) : (
             <SessionLogView
               entries={sessionLog}
-              pendingCount={offlineQueue.length}
+              nutritionEntries={nutritionLog}
+              weightLog={weightLog}
+              stepsByDate={stepsByDate}
+              activityBurnLog={activityBurnLog}
+              pendingCount={totalPendingCount}
               isRetrying={isRetryingOffline}
               onRetryOffline={() => void retryOfflineQueue(false)}
               onClearSession={handleClearSession}
+              onOpenDay={(iso) => {
+                triggerHaptic(8, settings.hapticsEnabled);
+                setSelectedNutritionDate(iso);
+                setActiveTab('nutrition');
+              }}
             />
           )}
         </div>
@@ -2236,8 +2617,11 @@ export function App() {
         lastSyncAt={lastSyncAt}
         savedMealsCount={savedMeals.length}
         customBarcodesCount={Object.keys(customBarcodes).length}
+        sheetSchemaVersion={sheetSchemaVersion}
+        isSyncing={isSyncing}
         onClose={() => setShowSettings(false)}
         onSave={handleSaveSettings}
+        onTestSheetUrl={handleTestSheetUrl}
         onExportBackup={handleExportBackup}
         onImportBackup={handleImportBackup}
       />

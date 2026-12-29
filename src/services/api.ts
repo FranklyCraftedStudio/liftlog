@@ -79,6 +79,7 @@ export async function fetchQueueAndExercises(apiUrl: string): Promise<QueueApiRe
     }
 
     return {
+      schemaVersion: typeof data.schemaVersion === 'number' ? data.schemaVersion : 1,
       queue,
       exercises: Array.from(mergedSet),
       stats: data.stats && typeof data.stats === 'object' ? data.stats : undefined,
@@ -87,6 +88,7 @@ export async function fetchQueueAndExercises(apiUrl: string): Promise<QueueApiRe
         data.customBarcodes && typeof data.customBarcodes === 'object'
           ? data.customBarcodes
           : undefined,
+      history: data.history && typeof data.history === 'object' ? data.history : undefined,
     };
   } finally {
     window.clearTimeout(timeout);

@@ -10,12 +10,66 @@ export interface QueueItem {
   notes?: string;
 }
 
+export interface SheetMultiDayHistory {
+  meals?: Array<{
+    row?: number;
+    entryId: string;
+    date: string;
+    time: string;
+    meal: string;
+    name: string;
+    calories: number;
+    protein: number;
+    carbs: number;
+    fat: number;
+    servingLabel: string;
+    source: string;
+    notes: string;
+  }>;
+  lifts?: Array<{
+    tab: string;
+    row: number;
+    date: string;
+    muscleGroup: string;
+    exercise: string;
+    sets: number;
+    reps: number;
+    weight: number;
+    rir: string;
+    notes: string;
+  }>;
+  weights?: Array<{
+    tab?: string;
+    date: string;
+    weight: number;
+    notes?: string;
+  }>;
+  steps?: Array<{
+    date: string;
+    steps: number;
+    caloriesBurned: number;
+  }>;
+  activities?: Array<{
+    row?: number;
+    entryId: string;
+    date: string;
+    activity: string;
+    durationMinutes: number;
+    caloriesBurned: number;
+    countInBudget: boolean;
+    source: string;
+    notes?: string;
+  }>;
+}
+
 export interface QueueApiResponse {
+  schemaVersion?: number;
   queue: QueueItem[];
   exercises: string[];
   stats?: WeeklyStatsData;
   savedMeals?: SavedMeal[];
   customBarcodes?: Record<string, BarcodeProduct>;
+  history?: SheetMultiDayHistory;
 }
 
 export interface WeeklySummaryRow {

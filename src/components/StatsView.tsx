@@ -30,6 +30,7 @@ interface StatsViewProps {
   isSyncing: boolean;
   onRefresh: () => void;
   onCopyRecap: (text: string) => void;
+  onSelectDate?: (dateIso: string) => void;
 }
 
 type RecapWindow = 'rolling7' | 'completedWeek';
@@ -106,6 +107,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
   isSyncing,
   onRefresh,
   onCopyRecap,
+  onSelectDate,
 }) => {
   const isSunday = new Date().getDay() === 0;
   const [windowMode, setWindowMode] = useState<RecapWindow>(
@@ -458,7 +460,13 @@ export const StatsView: React.FC<StatsViewProps> = ({
                         : 'bg-zinc-200';
 
                 return (
-                  <div key={day.date} className="flex h-full flex-col items-center justify-end gap-1">
+                  <button
+                    key={day.date}
+                    type="button"
+                    onClick={() => onSelectDate?.(day.date)}
+                    title={`Open log for ${day.date}`}
+                    className="flex h-full flex-col items-center justify-end gap-1 rounded-lg transition hover:bg-zinc-900/80 active:scale-95"
+                  >
                     <span className="text-[9px] font-bold tabular-nums text-zinc-400">
                       {value > 0
                         ? chartMetric === 'calories' && value >= 1000
@@ -472,10 +480,10 @@ export const StatsView: React.FC<StatsViewProps> = ({
                         style={{ height: `${heightPct}%` }}
                       />
                     </div>
-                    <span className="text-[10px] font-semibold text-zinc-500">
+                    <span className="text-[10px] font-semibold text-zinc-400">
                       {formatShortDay(day.date).slice(0, 3)}
                     </span>
-                  </div>
+                  </button>
                 );
               })}
             </div>

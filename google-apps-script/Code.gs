@@ -29,20 +29,40 @@ const DEFAULT_CALORIE_TARGET = 2200;
 const DEFAULT_PROTEIN_TARGET = 150;
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
+/**
+ * Optional 1-click helper in the Apps Script editor:
+ * Select "setupLiftLogTabs" in the top dropdown and click Run to immediately
+ * create Nutrition_Log, Activity_Log, and Saved_Library in your Google Sheet.
+ */
+function setupLiftLogTabs() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  getOrCreateNutritionSheet_(ss);
+  getOrCreateActivitySheet_(ss);
+  getOrCreateSavedLibrarySheet_(ss);
+  SpreadsheetApp.flush();
+}
+
 function doGet() {
   try {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const tz = ss.getSpreadsheetTimeZone();
+    // Auto-create Nutrition_Log and Activity_Log on first sync so tabs exist immediately
+    getOrCreateNutritionSheet_(ss);
+    getOrCreateActivitySheet_(ss);
+
     const queue = readActiveQueue_(ss, tz);
     const exercises = readAllExercises_(ss, queue);
     const stats = readWeeklyStats_(ss, tz);
     const library = readSavedLibrary_(ss);
+    const history = readMultiDayHistory_(ss, tz);
     return jsonResponse_({
+      schemaVersion: 2,
       queue: queue,
       exercises: exercises,
       stats: stats,
       savedMeals: library.savedMeals,
       customBarcodes: library.customBarcodes,
+      history: history,
     });
   } catch (err) {
     return jsonResponse_({
@@ -677,16 +697,8 @@ function jsonResponse_(obj) {
   );
 }
 
-function handleNutritionPost_(payload) {
-  const name = String(payload.name || '').trim();
-  if (!name) {
-    return jsonResponse_({ ok: false, error: 'Missing required field: name' });
-  }
-
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const tz = ss.getSpreadsheetTimeZone();
+function getOrCreateNutritionSheet_(ss) {
   let sheet = ss.getSheetByName(NUTRITION_SHEET_NAME);
-
   if (!sheet) {
     sheet = ss.insertSheet(NUTRITION_SHEET_NAME);
     const headers = [
@@ -711,6 +723,18 @@ function handleNutritionPost_(payload) {
       .setFontColor('#ffffff');
     sheet.setFrozenRows(1);
   }
+  return sheet;
+}
+
+function handleNutritionPost_(payload) {
+  const name = String(payload.name || '').trim();
+  if (!name) {
+    return jsonResponse_({ ok: false, error: 'Missing required field: name' });
+  }
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const tz = ss.getSpreadsheetTimeZone();
+  const sheet = getOrCreateNutritionSheet_(ss);
 
   const dateStr =
     String(payload.date || '').trim() || Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
@@ -1247,4 +1271,159 @@ function handleSyncLibraryPost_(payload) {
 
   SpreadsheetApp.flush();
   return jsonResponse_({ ok: true, tab: SAVED_LIBRARY_SHEET_NAME, row: outRows.length });
+}
+
+/* ==================== Full Multi-Day History Reader ==================== */
+
+function readMultiDayHistory_(ss, tz) {
+  const meals = [];
+  const nutSheet = ss.getSheetByName(NUTRITION_SHEET_NAME);
+  if (nutSheet && nutSheet.getLastRow() >= 2) {
+    const lastR = nutSheet.getLastRow();
+    const startR = Math.max(2, lastR - 350);
+    const numCols = Math.max(12, nutSheet.getLastColumn());
+    const rows = nutSheet.getRange(startR, 1, lastR - startR + 1, numCols).getValues();
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const r = rows[i];
+      const foodName = String(r[3] || '').trim();
+      if (!foodName) continue;
+      const rawDate = r[0];
+      const iso =
+        rawDate instanceof Date && !isNaN(rawDate.getTime())
+          ? Utilities.formatDate(rawDate, tz, 'yyyy-MM-dd')
+          : String(rawDate || '').trim();
+      if (!iso) continue;
+      const rawTime = r[1];
+      const timeStr =
+        rawTime instanceof Date && !isNaN(rawTime.getTime())
+          ? Utilities.formatDate(rawTime, tz, 'h:mm a')
+          : String(rawTime || '').trim();
+      meals.push({
+        row: startR + i,
+        entryId: String(r[11] || '').trim() || ('sheet-meal-' + (startR + i)),
+        date: iso,
+        time: timeStr,
+        meal: String(r[2] || 'Snack').trim(),
+        name: foodName,
+        calories: Math.round(Number(r[4]) || 0),
+        protein: Math.round(Number(r[5]) || 0),
+        carbs: Math.round(Number(r[6]) || 0),
+        fat: Math.round(Number(r[7]) || 0),
+        servingLabel: String(r[8] || '1 serving').trim(),
+        source: String(r[9] || 'manual').trim(),
+        notes: String(r[10] || '').trim(),
+      });
+    }
+  }
+
+  const steps = [];
+  const activities = [];
+  const actSheet = ss.getSheetByName(ACTIVITY_SHEET_NAME);
+  if (actSheet && actSheet.getLastRow() >= 2) {
+    const lastR = actSheet.getLastRow();
+    const startR = Math.max(2, lastR - 300);
+    const numCols = Math.max(10, actSheet.getLastColumn());
+    const rows = actSheet.getRange(startR, 1, lastR - startR + 1, numCols).getValues();
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const r = rows[i];
+      const rawDate = r[0];
+      const iso =
+        rawDate instanceof Date && !isNaN(rawDate.getTime())
+          ? Utilities.formatDate(rawDate, tz, 'yyyy-MM-dd')
+          : String(rawDate || '').trim();
+      if (!iso) continue;
+      const kind = String(r[1] || '').toLowerCase();
+      if (kind === 'steps') {
+        steps.push({
+          date: iso,
+          steps: Math.round(Number(r[4]) || 0),
+          caloriesBurned: Math.round(Number(r[5]) || 0),
+        });
+      } else if (kind === 'workout') {
+        const countVal = r[6];
+        const countInBudget =
+          countVal === true || String(countVal || '').toLowerCase() === 'true';
+        activities.push({
+          row: startR + i,
+          entryId: String(r[9] || '').trim() || ('sheet-act-' + (startR + i)),
+          date: iso,
+          activity: String(r[2] || 'Workout').trim(),
+          durationMinutes: Math.round(Number(r[3]) || 0),
+          caloriesBurned: Math.round(Number(r[5]) || 0),
+          countInBudget: countInBudget,
+          source: String(r[7] || 'manual').trim(),
+          notes: String(r[8] || '').trim(),
+        });
+      }
+    }
+  }
+
+  const lifts = [];
+  const weights = [];
+  const sheets = ss.getSheets();
+  for (let s = 0; s < sheets.length; s++) {
+    const sh = sheets[s];
+    const tabName = sh.getName();
+    if (tabName.indexOf('Wk of ') !== 0) continue;
+
+    // Read lifting rows (9..totalRow-1)
+    const totalRow = findTotalRow_(sh);
+    const liftCount = totalRow - 9;
+    if (liftCount > 0) {
+      const liftRows = sh.getRange(9, 2, liftCount, 9).getValues();
+      for (let i = 0; i < liftRows.length; i++) {
+        const lr = liftRows[i];
+        const ex = String(lr[2] || '').trim();
+        if (!ex || ex === '—') continue;
+        const rawDate = lr[0];
+        const iso =
+          rawDate instanceof Date && !isNaN(rawDate.getTime())
+            ? Utilities.formatDate(rawDate, tz, 'yyyy-MM-dd')
+            : String(rawDate || '').trim();
+        if (!iso || iso.indexOf('20') !== 0) continue;
+        lifts.push({
+          tab: tabName,
+          row: 9 + i,
+          date: iso,
+          muscleGroup: String(lr[1] || 'Other').trim(),
+          exercise: ex,
+          sets: Math.max(1, Math.round(Number(lr[3]) || 1)),
+          reps: Math.max(1, Math.round(Number(lr[4]) || 1)),
+          weight: Number(lr[5]) || 0,
+          rir: String(lr[7] || '').trim(),
+          notes: String(lr[8] || '').trim(),
+        });
+      }
+    }
+
+    // Read weigh-in rows
+    const maxR = Math.min(sh.getLastRow(), 100);
+    if (maxR >= 61) {
+      const wtRows = sh.getRange(55, 2, maxR - 54, 4).getValues();
+      for (let w = 0; w < wtRows.length; w++) {
+        const rawDate = wtRows[w][0];
+        const wt = Number(wtRows[w][2]);
+        if (!wt || wt < 60 || wt > 500) continue;
+        const iso =
+          rawDate instanceof Date && !isNaN(rawDate.getTime())
+            ? Utilities.formatDate(rawDate, tz, 'yyyy-MM-dd')
+            : String(rawDate || '').trim();
+        if (!iso || iso.indexOf('20') !== 0) continue;
+        weights.push({
+          tab: tabName,
+          date: iso,
+          weight: Math.round(wt * 10) / 10,
+          notes: String(wtRows[w][3] || '').trim(),
+        });
+      }
+    }
+  }
+
+  return {
+    meals: meals,
+    lifts: lifts,
+    weights: weights,
+    steps: steps,
+    activities: activities,
+  };
 }

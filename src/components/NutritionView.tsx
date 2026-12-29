@@ -20,13 +20,14 @@ import {
   Utensils,
   X,
 } from 'lucide-react';
-import { getTodayISO } from '../config';
+import { getMuscleBadgeStyle, getTodayISO } from '../config';
 import type {
   ActivityBurnEntry,
   DailyNutritionStat,
   NutritionLogEntry,
   NutritionSource,
   SavedMeal,
+  SessionLogEntry,
   WeightLogEntry,
 } from '../types';
 import { triggerHaptic } from '../utils/feedback';
@@ -35,6 +36,9 @@ import { NumberStepper } from './NumberStepper';
 
 interface NutritionViewProps {
   entries: NutritionLogEntry[];
+  sessionEntries: SessionLogEntry[];
+  weightLog: WeightLogEntry[];
+  dailyNutritionStats?: DailyNutritionStat[];
   savedMeals: SavedMeal[];
   selectedDate: string;
   sheetDaySummary?: DailyNutritionStat | null;
@@ -93,11 +97,30 @@ function formatDateBarLabel(iso: string, todayIso: string): { prefix: string; da
   if (iso === shiftIsoDate(todayIso, -1)) {
     return { prefix: 'Yesterday', dateText };
   }
-  return { prefix: 'Past Log', dateText };
+  return { prefix: 'Day Log', dateText };
+}
+
+function buildWeekStripDates(selectedIso: string, todayIso: string): string[] {
+  // Show 7 days ending at today if selectedDate is within the last 6 days,
+  // otherwise center a 7-day window around selectedDate (clamped to today).
+  let endIso = todayIso;
+  const sixDaysAgo = shiftIsoDate(todayIso, -6);
+  if (selectedIso < sixDaysAgo) {
+    const plusThree = shiftIsoDate(selectedIso, 3);
+    endIso = plusThree > todayIso ? todayIso : plusThree;
+  }
+  const list: string[] = [];
+  for (let i = 6; i >= 0; i--) {
+    list.push(shiftIsoDate(endIso, -i));
+  }
+  return list;
 }
 
 export const NutritionView: React.FC<NutritionViewProps> = ({
   entries,
+  sessionEntries,
+  weightLog,
+  dailyNutritionStats = [],
   savedMeals,
   selectedDate,
   sheetDaySummary,
@@ -125,7 +148,21 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
   const today = getTodayISO();
   const isViewingToday = selectedDate === today;
   const todayEntries = entries.filter((e) => e.payload.date === selectedDate);
+  const dayWorkouts = sessionEntries.filter((s) => s.payload.date === selectedDate);
+  const dayWeightEntry = weightLog.find((w) => w.date === selectedDate) ?? null;
+  const displayWeight = dayWeightEntry ?? latestWeight;
+  const selectedDayWeightLogged = dayWeightEntry !== null || (isViewingToday && todayWeightLogged);
   const dateInfo = formatDateBarLabel(selectedDate, today);
+  const stripDates = buildWeekStripDates(selectedDate, today);
+
+  const foodDatesSet = new Set<string>();
+  for (const e of entries) foodDatesSet.add(e.payload.date);
+  for (const ds of dailyNutritionStats) {
+    if (ds.meals > 0 || ds.calories > 0) foodDatesSet.add(ds.date);
+  }
+  const workoutOrWeightDatesSet = new Set<string>();
+  for (const s of sessionEntries) workoutOrWeightDatesSet.add(s.payload.date);
+  for (const w of weightLog) workoutOrWeightDatesSet.add(w.date);
 
   const [showWeightEditor, setShowWeightEditor] = useState(false);
   const [weightDraft, setWeightDraft] = useState<number>(latestWeight?.weight ?? 202.5);
@@ -186,54 +223,110 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
 
   return (
     <div className="space-y-3.5">
-      {/* Day Switcher (< Yesterday | Today | Next >) */}
-      <div className="flex items-center justify-between gap-2 rounded-2xl border border-zinc-800/90 bg-zinc-900/90 px-2.5 py-1.5">
-        <button
-          type="button"
-          onClick={() => {
-            triggerHaptic(8, hapticsEnabled);
-            onSelectDate(shiftIsoDate(selectedDate, -1));
-          }}
-          aria-label="Previous day"
-          className="flex h-9 w-9 items-center justify-center rounded-xl border border-zinc-800 bg-zinc-950 text-zinc-300 transition hover:text-white active:scale-95"
-        >
-          <ChevronLeft className="h-4 w-4" />
-        </button>
+      {/* Multi-Day Navigator + 7-Day Strip + Calendar Picker */}
+      <div className="space-y-2 rounded-2xl border border-zinc-800/90 bg-zinc-900/90 p-2.5">
+        <div className="flex items-center justify-between gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic(8, hapticsEnabled);
+              onSelectDate(shiftIsoDate(selectedDate, -1));
+            }}
+            aria-label="Previous day"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-zinc-800 bg-zinc-950 text-zinc-300 transition hover:text-white active:scale-95"
+          >
+            <ChevronLeft className="h-4 w-4" />
+          </button>
 
-        <div className="flex min-w-0 items-center gap-2">
-          <Calendar className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-          <span className="truncate text-xs font-extrabold text-white">
-            <span className={isViewingToday ? 'text-emerald-300' : 'text-amber-300'}>
-              {dateInfo.prefix}
-            </span>{' '}
-            <span className="text-zinc-500">·</span> {dateInfo.dateText}
-          </span>
-          {!isViewingToday && (
-            <button
-              type="button"
-              onClick={() => {
-                triggerHaptic(8, hapticsEnabled);
-                onSelectDate(today);
-              }}
-              className="shrink-0 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-extrabold text-emerald-300 transition active:scale-95"
-            >
-              Jump to Today
-            </button>
-          )}
+          <div className="flex min-w-0 flex-1 items-center justify-center gap-1.5">
+            <label className="relative flex cursor-pointer items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950/80 px-2.5 py-1.5 transition hover:border-zinc-700">
+              <Calendar className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+              <span className="truncate text-xs font-extrabold text-white">
+                <span className={isViewingToday ? 'text-emerald-300' : 'text-amber-300'}>
+                  {dateInfo.prefix}
+                </span>{' '}
+                <span className="text-zinc-500">·</span> {dateInfo.dateText}
+              </span>
+              <input
+                type="date"
+                value={selectedDate}
+                max={today}
+                aria-label="Pick log date"
+                onChange={(e) => {
+                  if (e.target.value) {
+                    triggerHaptic(8, hapticsEnabled);
+                    onSelectDate(e.target.value);
+                  }
+                }}
+                className="absolute inset-0 cursor-pointer opacity-0"
+              />
+            </label>
+
+            {!isViewingToday && (
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic(8, hapticsEnabled);
+                  onSelectDate(today);
+                }}
+                className="shrink-0 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-1 text-[10px] font-extrabold text-emerald-300 transition active:scale-95"
+              >
+                Today
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            disabled={selectedDate >= today}
+            onClick={() => {
+              triggerHaptic(8, hapticsEnabled);
+              onSelectDate(shiftIsoDate(selectedDate, 1));
+            }}
+            aria-label="Next day"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-zinc-800 bg-zinc-950 text-zinc-300 transition hover:text-white active:scale-95 disabled:opacity-30"
+          >
+            <ChevronRight className="h-4 w-4" />
+          </button>
         </div>
 
-        <button
-          type="button"
-          disabled={selectedDate >= today}
-          onClick={() => {
-            triggerHaptic(8, hapticsEnabled);
-            onSelectDate(shiftIsoDate(selectedDate, 1));
-          }}
-          aria-label="Next day"
-          className="flex h-9 w-9 items-center justify-center rounded-xl border border-zinc-800 bg-zinc-950 text-zinc-300 transition hover:text-white active:scale-95 disabled:opacity-30"
-        >
-          <ChevronRight className="h-4 w-4" />
-        </button>
+        {/* 7-Day Tap Strip with Logged Activity Dots */}
+        <div className="grid grid-cols-7 gap-1">
+          {stripDates.map((iso) => {
+            const [y, m, d] = iso.split('-').map(Number);
+            const dt = y && m && d ? new Date(y, m - 1, d) : new Date();
+            const wk = dt.toLocaleDateString(undefined, { weekday: 'short' }).slice(0, 3);
+            const active = iso === selectedDate;
+            const isTodayCell = iso === today;
+            const hasFood = foodDatesSet.has(iso);
+            const hasLiftOrWt = workoutOrWeightDatesSet.has(iso);
+
+            return (
+              <button
+                key={iso}
+                type="button"
+                onClick={() => {
+                  triggerHaptic(6, hapticsEnabled);
+                  onSelectDate(iso);
+                }}
+                className={`flex flex-col items-center justify-center rounded-xl border py-1.5 transition active:scale-95 ${
+                  active
+                    ? 'border-emerald-400/70 bg-emerald-500/20 text-white'
+                    : isTodayCell
+                      ? 'border-zinc-700 bg-zinc-950 text-zinc-200'
+                      : 'border-zinc-800/70 bg-zinc-950/60 text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <span className="text-[9px] font-bold uppercase">{wk}</span>
+                <span className="mt-0.5 text-xs font-extrabold tabular-nums">{d}</span>
+                <div className="mt-1 flex h-1.5 items-center gap-0.5">
+                  {hasFood && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />}
+                  {hasLiftOrWt && <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />}
+                </div>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Pending Offline Sync Banner */}
@@ -377,21 +470,25 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
             </span>
             <span
               className={`rounded-full px-1.5 py-0.5 text-[9px] font-bold ${
-                todayWeightLogged
+                selectedDayWeightLogged
                   ? 'bg-emerald-500/15 text-emerald-300'
                   : 'bg-zinc-800 text-zinc-400'
               }`}
             >
-              {todayWeightLogged ? 'Today ✓' : 'Log'}
+              {selectedDayWeightLogged ? (isViewingToday ? 'Today ✓' : 'Logged ✓') : 'Log'}
             </span>
           </div>
           <div className="mt-2">
             <p className="text-xl font-black tabular-nums text-white">
-              {latestWeight ? latestWeight.weight.toFixed(1) : '—'}{' '}
+              {displayWeight ? displayWeight.weight.toFixed(1) : '—'}{' '}
               <span className="text-xs font-semibold text-zinc-500">lb</span>
             </p>
             <p className="mt-0.5 truncate text-[11px] text-zinc-400">
-              {latestWeight ? `Last: ${latestWeight.date}` : 'Tap to log morning wt'}
+              {dayWeightEntry
+                ? `Logged ${dayWeightEntry.date}`
+                : displayWeight
+                  ? `Last: ${displayWeight.date}`
+                  : 'Tap to log morning wt'}
             </p>
           </div>
         </button>
@@ -810,6 +907,54 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
             );
           })}
         </div>
+      )}
+
+      {/* Workouts Logged on Selected Date */}
+      {dayWorkouts.length > 0 && (
+        <section className="space-y-2 rounded-2xl border border-zinc-800/90 bg-zinc-900/90 p-3.5">
+          <div className="flex items-center justify-between">
+            <span className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-sky-300">
+              <Dumbbell className="h-3.5 w-3.5 text-sky-400" />
+              <span>
+                Workouts Logged ({dayWorkouts.length})
+              </span>
+            </span>
+            <span className="text-[11px] font-bold tabular-nums text-zinc-400">
+              {dayWorkouts.reduce((s, w) => s + w.payload.sets, 0)} total sets
+            </span>
+          </div>
+          <div className="space-y-2">
+            {dayWorkouts.map((w) => (
+              <div
+                key={w.localId}
+                className="flex items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-950/80 px-3 py-2"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={`inline-flex items-center rounded-full border px-1.5 py-0.5 text-[9px] font-semibold ${getMuscleBadgeStyle(
+                        w.payload.muscleGroup
+                      )}`}
+                    >
+                      {w.payload.muscleGroup}
+                    </span>
+                    {w.payload.rir && (
+                      <span className="text-[10px] font-bold text-emerald-300">
+                        RIR {w.payload.rir}
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 truncate text-xs font-bold text-white">
+                    {w.payload.exercise}
+                  </p>
+                </div>
+                <span className="shrink-0 rounded-lg bg-zinc-900 px-2.5 py-1 text-xs font-extrabold tabular-nums text-zinc-200">
+                  {w.payload.sets}×{w.payload.reps} @ {w.payload.weight} lb
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
       )}
     </div>
   );
