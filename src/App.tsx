@@ -14,6 +14,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { StatsView } from './components/StatsView';
 import { Toast } from './components/Toast';
 import { calculateStepCalories, getTodayISO } from './config';
+import { computeStreak } from './utils/streak';
 import {
   fetchQueueAndExercises,
   postActivityBurn,
@@ -1988,9 +1989,9 @@ export function App() {
   );
 
   const handleSaveSteps = useCallback(
-    (steps: number, caloriesBurned: number) => {
+    (steps: number, caloriesBurned: number, dateOverride?: string) => {
       triggerHaptic(15, settings.hapticsEnabled);
-      const date = selectedNutritionDate || getTodayISO();
+      const date = dateOverride || selectedNutritionDate || getTodayISO();
       const mock = settings.apiUrl.trim() === '';
       const computedBurn =
         caloriesBurned > 0 ? caloriesBurned : calculateStepCalories(steps, currentWeightLb);
@@ -2185,7 +2186,8 @@ export function App() {
         if (res.steps > currentSteps || announce) {
           const nextSteps = Math.max(res.steps, currentSteps);
           const burn = calculateStepCalories(nextSteps, currentWeightLb);
-          handleSaveSteps(nextSteps, burn);
+          // Phone pedometer only measures TODAY — never write it to whichever day is selected
+          handleSaveSteps(nextSteps, burn, getTodayISO());
         }
       } else if (announce) {
         showToast('Step sensor active — walk a few steps to update', 'info');
@@ -2245,6 +2247,7 @@ export function App() {
         isOnline={isOnline}
         isSyncing={isSyncing}
         pendingCount={totalPendingCount}
+        streak={computeStreak(sessionLog)}
         hrStatus={hrStatus}
         currentBpm={currentBpm}
         onRefresh={handleRefresh}
