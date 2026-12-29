@@ -132,7 +132,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     : 'bg-emerald-500/15 text-emerald-300'
                 }`}
               >
-                {isMock ? 'Mock Mode' : 'Live Sync'}
+                {isMock ? 'Local Mode' : 'Live Sync'}
               </span>
             </div>
 
@@ -164,7 +164,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               ) : null}
             </div>
             <p className="mt-1.5 text-xs leading-relaxed text-zinc-500">
-              Stored privately in your phone&apos;s local storage. Leave empty for Mock Mode.
+              Stored privately in your phone&apos;s local storage. Leave empty for Local Mode.
             </p>
           </div>
 

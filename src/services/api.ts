@@ -1,4 +1,4 @@
-import { createMockQueue, createMockStats, getTodayISO, MOCK_EXERCISES } from '../config';
+import { getTodayISO, MOCK_EXERCISES } from '../config';
 import type {
   ActivityBurnPayload,
   ActivityDeletePayload,
@@ -43,11 +43,10 @@ function normalizeQueueItem(raw: Partial<QueueItem>, index: number): QueueItem {
 export async function fetchQueueAndExercises(apiUrl: string): Promise<QueueApiResponse> {
   const trimmed = apiUrl.trim();
   if (!trimmed) {
-    await new Promise((r) => setTimeout(r, 180));
     return {
-      queue: createMockQueue(),
+      queue: [],
       exercises: [...MOCK_EXERCISES],
-      stats: createMockStats(),
+      stats: undefined,
     };
   }
 

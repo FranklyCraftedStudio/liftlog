@@ -695,7 +695,7 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
               entry.status === 'synced'
                 ? 'Synced'
                 : entry.status === 'mock'
-                  ? 'Mock'
+                  ? 'Local'
                   : 'Pending';
 
             return (

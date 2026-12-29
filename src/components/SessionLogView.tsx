@@ -140,7 +140,7 @@ export const SessionLogView: React.FC<SessionLogViewProps> = ({
                   ? `Synced · ${entry.tab}${entry.row ? ` #${entry.row}` : ''}`
                   : 'Synced'
                 : entry.status === 'mock'
-                  ? 'Mock'
+                  ? 'Local'
                   : 'Pending Sync';
 
             const statusTextColor =

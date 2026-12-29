@@ -66,6 +66,7 @@ import {
   syncAndroidHomeWidget,
 } from './utils/nativeBridge';
 import {
+  clearCachedStats,
   loadActivityBurnLog,
   loadCachedExercises,
   loadCachedQueue,
@@ -132,7 +133,9 @@ const INITIAL_TIMER: RestTimerState = {
 
 export function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
-  const [queue, setQueue] = useState<QueueItem[]>(() => loadCachedQueue() ?? []);
+  const [queue, setQueue] = useState<QueueItem[]>(() =>
+    loadSettings().apiUrl.trim() ? (loadCachedQueue() ?? []) : []
+  );
   const [exercises, setExercises] = useState<string[]>(() => loadCachedExercises());
   const [sessionLog, setSessionLog] = useState<SessionLogEntry[]>(() => loadSessionLog());
   const [offlineQueue, setOfflineQueue] = useState<OfflineQueueEntry[]>(() =>
@@ -158,7 +161,7 @@ export function App() {
   );
   const [editingMealEntry, setEditingMealEntry] = useState<NutritionLogEntry | null>(null);
   const [weeklyStats, setWeeklyStats] = useState<WeeklyStatsData | null>(() =>
-    loadCachedStats()
+    loadSettings().apiUrl.trim() ? loadCachedStats() : null
   );
   const [weightLog, setWeightLog] = useState<WeightLogEntry[]>(() => loadWeightLog());
   const [stepsByDate, setStepsByDate] = useState<Record<string, StepsLogEntry>>(() =>
@@ -633,7 +636,11 @@ export function App() {
         if (data.exercises.length > 0) {
           setExercises(data.exercises);
         }
-        if (data.stats) {
+        if (!targetUrl.trim()) {
+          setWeeklyStats(null);
+          clearCachedStats();
+          saveCachedQueue([]);
+        } else if (data.stats) {
           setWeeklyStats(data.stats);
           setLocallyAuthoritativeDates([]);
         }
@@ -660,7 +667,7 @@ export function App() {
         if (announce) {
           showToast(
             targetUrl.trim() === ''
-              ? 'Loaded Mock Mode queue'
+              ? 'Local Mode active'
               : `Synced ${data.queue.length} queued set${data.queue.length === 1 ? '' : 's'}`,
             'info'
           );
@@ -840,8 +847,7 @@ export function App() {
 
       // 4. Mock Mode fast path
       if (mock) {
-        showToast('Logged (Mock Mode)', 'success');
-        void postLoggedSet('', payload);
+        showToast('Logged locally', 'success');
         return;
       }
 
@@ -967,7 +973,7 @@ export function App() {
       setSettings(next);
       saveSettings(next);
       showToast(
-        next.apiUrl.trim() === '' ? 'Settings saved (Mock Mode)' : 'Settings saved',
+        next.apiUrl.trim() === '' ? 'Settings saved (Local Mode)' : 'Settings saved',
         'success'
       );
       if (urlChanged) {
@@ -1011,7 +1017,7 @@ export function App() {
       });
 
       if (mock) {
-        showToast(`Logged ${payload.calories} kcal (Mock Mode)`, 'success');
+        showToast(`Logged ${payload.calories} kcal`, 'success');
         return;
       }
 
@@ -1552,13 +1558,13 @@ export function App() {
   );
 
   const selectedDaySheetSummary = useMemo(() => {
-    if (locallyAuthoritativeDates.includes(selectedNutritionDate)) {
+    if (isMockMode || locallyAuthoritativeDates.includes(selectedNutritionDate)) {
       return null;
     }
     return (
       weeklyStats?.dailyNutrition?.find((d) => d.date === selectedNutritionDate) ?? null
     );
-  }, [locallyAuthoritativeDates, selectedNutritionDate, weeklyStats?.dailyNutrition]);
+  }, [isMockMode, locallyAuthoritativeDates, selectedNutritionDate, weeklyStats?.dailyNutrition]);
 
   const handleLogWeight = useCallback(
     (weight: number, notes: string) => {
@@ -1579,7 +1585,7 @@ export function App() {
       setWeightLog((prev) => [newEntry, ...prev.filter((w) => w.date !== date)]);
 
       if (mock) {
-        showToast(`Logged ${weight.toFixed(1)} lb (Mock Mode)`, 'success');
+        showToast(`Logged ${weight.toFixed(1)} lb`, 'success');
         return;
       }
 
@@ -1701,8 +1707,8 @@ export function App() {
       if (mock) {
         showToast(
           payload.countInBudget
-            ? `Added +${payload.caloriesBurned} kcal burn (Mock Mode)`
-            : `Logged ${payload.activity} burn (Mock Mode)`,
+            ? `Added +${payload.caloriesBurned} kcal burn`
+            : `Logged ${payload.activity} burn`,
           'success'
         );
         return;

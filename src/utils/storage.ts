@@ -163,6 +163,14 @@ export function saveCachedStats(stats: WeeklyStatsData): void {
   writeJSON(STORAGE_KEYS.statsCache, stats);
 }
 
+export function clearCachedStats(): void {
+  try {
+    localStorage.removeItem(STORAGE_KEYS.statsCache);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function loadWeightLog(): WeightLogEntry[] {
   return readJSON<WeightLogEntry[]>(STORAGE_KEYS.weightLog, []);
 }
