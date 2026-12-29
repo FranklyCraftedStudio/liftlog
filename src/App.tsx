@@ -66,6 +66,7 @@ import {
 import {
   isNativeAndroidApp,
   readNativePhoneSteps,
+  subscribeNativeStepUpdates,
   syncAndroidHomeWidget,
 } from './utils/nativeBridge';
 import {
@@ -159,6 +160,7 @@ export function App() {
     loadDeletedActivityKeys()
   );
   const [locallyAuthoritativeDates, setLocallyAuthoritativeDates] = useState<string[]>([]);
+  const [todayIso, setTodayIso] = useState<string>(() => getTodayISO());
   const [selectedNutritionDate, setSelectedNutritionDate] = useState<string>(() =>
     getTodayISO()
   );
@@ -210,6 +212,16 @@ export function App() {
   const hrConnRef = useRef<HeartRateConnection | null>(null);
   const hrSamplesRef = useRef<number[]>([]);
   const currentBpmRef = useRef<number | null>(null);
+  const todayIsoRef = useRef<string>(todayIso);
+  const stepsByDateRef = useRef<Record<string, StepsLogEntry>>(stepsByDate);
+  const weeklyStatsRef = useRef<WeeklyStatsData | null>(weeklyStats);
+  const currentWeightLbRef = useRef<number>(202.5);
+  const lastCloudSyncedStepsRef = useRef<{ date: string; steps: number }>({
+    date: '',
+    steps: 0,
+  });
+  const stepCloudSyncTimerRef = useRef<number | null>(null);
+  const syncNativeStepsRef = useRef<((announce?: boolean, promptPermission?: boolean) => Promise<void>) | null>(null);
 
   const isMockMode = settings.apiUrl.trim() === '';
 
@@ -392,6 +404,20 @@ export function App() {
         }
         if (payload.type === 'sync_library' && item.payload.type === 'sync_library') {
           return false;
+        }
+        if (payload.type === 'update_nutrition' && item.payload.type === 'update_nutrition') {
+          if (item.payload.entryId === payload.entryId) return false;
+          if (localId && item.localId === localId) return false;
+        }
+        if (payload.type === 'delete_nutrition' && item.payload.type === 'update_nutrition') {
+          if (item.payload.entryId === payload.entryId) return false;
+        }
+        if (payload.type === 'delete_nutrition' && item.payload.type === 'delete_nutrition') {
+          if (item.payload.entryId === payload.entryId) return false;
+        }
+        if (payload.type === 'delete_activity' && item.payload.type === 'activity') {
+          if (item.payload.entryId === payload.entryId) return false;
+          if (item.localId === payload.entryId) return false;
         }
         return true;
       });
@@ -658,17 +684,44 @@ export function App() {
           const hist = data.history;
 
           if (hist.meals && hist.meals.length > 0) {
+            const pendingMiscNow = loadOfflineMisc();
+            const pendingDeletedMealIds = new Set<string>();
+            const pendingDeletedMealSigs = new Set<string>();
+            const pendingUpdatedMealIds = new Set<string>();
+            const pendingUpdatedMealRows = new Set<string>();
+            for (const item of pendingMiscNow) {
+              if (item.payload.type === 'delete_nutrition') {
+                if (item.payload.entryId) pendingDeletedMealIds.add(item.payload.entryId);
+                pendingDeletedMealSigs.add(
+                  `${item.payload.date}|${item.payload.name.trim().toLowerCase()}|${item.payload.calories}|${item.payload.time ?? ''}`
+                );
+              } else if (item.payload.type === 'update_nutrition') {
+                if (item.payload.entryId) pendingUpdatedMealIds.add(item.payload.entryId);
+                if (item.payload.row !== undefined && item.payload.previousDate) {
+                  pendingUpdatedMealRows.add(`${item.payload.previousDate}|${item.payload.row}`);
+                }
+              }
+            }
+
             setNutritionLog((prev) => {
               const additions: NutritionLogEntry[] = [];
               for (const rm of hist.meals!) {
+                const delSig = `${rm.date}|${rm.name.trim().toLowerCase()}|${rm.calories}|${rm.time}`;
+                if (
+                  pendingDeletedMealIds.has(rm.entryId) ||
+                  pendingDeletedMealSigs.has(delSig) ||
+                  pendingUpdatedMealIds.has(rm.entryId) ||
+                  (rm.row !== undefined && pendingUpdatedMealRows.has(`${rm.date}|${rm.row}`))
+                ) {
+                  continue;
+                }
                 const exists = prev.some(
                   (e) =>
                     e.localId === rm.entryId ||
                     e.payload.entryId === rm.entryId ||
                     (rm.row !== undefined &&
                       e.row === rm.row &&
-                      e.payload.date === rm.date &&
-                      e.payload.name === rm.name) ||
+                      e.payload.date === rm.date) ||
                     (e.payload.date === rm.date &&
                       e.payload.name.trim().toLowerCase() === rm.name.trim().toLowerCase() &&
                       e.payload.calories === rm.calories &&
@@ -892,19 +945,24 @@ export function App() {
     [settings.apiUrl, showToast]
   );
 
-  // Initial load: fetch queue & auto-flush any pending offline sets if online
+  // Initial load: flush pending offline writes first (if online), then fetch queue & Sheet state
   useEffect(() => {
-    void syncQueue(settings.apiUrl, false);
-    if (
-      settings.apiUrl.trim() !== '' &&
-      typeof navigator !== 'undefined' &&
-      navigator.onLine &&
-      (loadOfflineQueue().length > 0 ||
+    const runInitSync = async () => {
+      const hasPending =
+        loadOfflineQueue().length > 0 ||
         loadOfflineNutrition().length > 0 ||
-        loadOfflineMisc().length > 0)
-    ) {
-      void retryOfflineQueue(false);
-    }
+        loadOfflineMisc().length > 0;
+      if (
+        settings.apiUrl.trim() !== '' &&
+        typeof navigator !== 'undefined' &&
+        navigator.onLine &&
+        hasPending
+      ) {
+        await retryOfflineQueue(false);
+      }
+      await syncQueue(settings.apiUrl, false);
+    };
+    void runInitSync();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -1162,19 +1220,37 @@ export function App() {
 
     const newMisc: OfflineMiscEntry[] = [...loadOfflineMisc()];
     let miscChanged = false;
-
-    for (const w of loadWeightLog()) {
-      if (w.status === 'mock') {
-        promoted += 1;
-        miscChanged = true;
-        newMisc.push({
-          id: makeLocalId(),
-          queuedAt: new Date().toISOString(),
-          payload: { type: 'weight', date: w.date, weight: w.weight, notes: w.notes ?? '' },
-        });
+    const existingWeightDates = new Set<string>();
+    const existingStepDates = new Set<string>();
+    const existingActivityIds = new Set<string>();
+    for (const m of newMisc) {
+      if (m.payload.type === 'weight') {
+        existingWeightDates.add(m.payload.date);
+      } else if (m.payload.type === 'steps') {
+        existingStepDates.add(m.payload.date);
+      } else if (m.payload.type === 'activity') {
+        if (m.localId) existingActivityIds.add(m.localId);
+        if (m.payload.entryId) existingActivityIds.add(m.payload.entryId);
       }
     }
-    if (miscChanged) {
+
+    let weightsPromoted = false;
+    for (const w of loadWeightLog()) {
+      if (w.status === 'mock') {
+        weightsPromoted = true;
+        if (!existingWeightDates.has(w.date)) {
+          existingWeightDates.add(w.date);
+          promoted += 1;
+          miscChanged = true;
+          newMisc.push({
+            id: makeLocalId(),
+            queuedAt: new Date().toISOString(),
+            payload: { type: 'weight', date: w.date, weight: w.weight, notes: w.notes ?? '' },
+          });
+        }
+      }
+    }
+    if (weightsPromoted) {
       setWeightLog((prev) =>
         prev.map((w) => (w.status === 'mock' ? { ...w, status: 'pending' } : w))
       );
@@ -1185,21 +1261,24 @@ export function App() {
     for (const dateKey of Object.keys(stepsMap)) {
       const st = stepsMap[dateKey];
       if (st?.status === 'mock' && st.steps > 0) {
-        promoted += 1;
-        miscChanged = true;
         stepsChanged = true;
-        newMisc.push({
-          id: makeLocalId(),
-          queuedAt: new Date().toISOString(),
-          payload: {
-            type: 'steps',
-            date: st.date,
-            steps: st.steps,
-            caloriesBurned: st.caloriesBurned,
-            weightUsed: 200,
-            source: 'manual',
-          },
-        });
+        if (!existingStepDates.has(st.date)) {
+          existingStepDates.add(st.date);
+          promoted += 1;
+          miscChanged = true;
+          newMisc.push({
+            id: makeLocalId(),
+            queuedAt: new Date().toISOString(),
+            payload: {
+              type: 'steps',
+              date: st.date,
+              steps: st.steps,
+              caloriesBurned: st.caloriesBurned,
+              weightUsed: currentWeightLbRef.current,
+              source: 'manual',
+            },
+          });
+        }
       }
     }
     if (stepsChanged) {
@@ -1216,15 +1295,20 @@ export function App() {
     let actsChanged = false;
     for (const a of acts) {
       if (a.status === 'mock') {
-        promoted += 1;
-        miscChanged = true;
         actsChanged = true;
-        newMisc.push({
-          id: makeLocalId(),
-          localId: a.localId,
-          queuedAt: new Date().toISOString(),
-          payload: { ...a.payload, entryId: a.payload.entryId ?? a.localId },
-        });
+        const id = a.payload.entryId ?? a.localId;
+        if (!existingActivityIds.has(a.localId) && !existingActivityIds.has(id)) {
+          existingActivityIds.add(a.localId);
+          existingActivityIds.add(id);
+          promoted += 1;
+          miscChanged = true;
+          newMisc.push({
+            id: makeLocalId(),
+            localId: a.localId,
+            queuedAt: new Date().toISOString(),
+            payload: { ...a.payload, entryId: id },
+          });
+        }
       }
     }
     if (actsChanged) {
@@ -1243,24 +1327,27 @@ export function App() {
 
   const handleRefresh = useCallback(() => {
     triggerHaptic(12, settings.hapticsEnabled);
-    if (!isMockMode && isOnline) {
-      const promoted = promoteLocalLogsForCloudSync();
-      if (
-        promoted > 0 ||
-        offlineQueue.length > 0 ||
-        offlineNutrition.length > 0 ||
-        offlineMisc.length > 0
-      ) {
-        void retryOfflineQueue(true);
-      }
+    if (isNativeAndroidApp()) {
+      void syncNativeStepsRef.current?.(false, false);
     }
-    void syncQueue(settings.apiUrl, true);
+    const runRefresh = async () => {
+      if (!isMockMode && isOnline) {
+        const promoted = promoteLocalLogsForCloudSync();
+        if (
+          promoted > 0 ||
+          loadOfflineQueue().length > 0 ||
+          loadOfflineNutrition().length > 0 ||
+          loadOfflineMisc().length > 0
+        ) {
+          await retryOfflineQueue(true);
+        }
+      }
+      await syncQueue(settings.apiUrl, true);
+    };
+    void runRefresh();
   }, [
     isMockMode,
     isOnline,
-    offlineMisc.length,
-    offlineNutrition.length,
-    offlineQueue.length,
     promoteLocalLogsForCloudSync,
     retryOfflineQueue,
     settings.apiUrl,
@@ -1465,13 +1552,30 @@ export function App() {
         )
       );
 
-      applyDailyNutritionDelta(finalPayload.date, {
-        calories: finalPayload.calories - existing.payload.calories,
-        protein: finalPayload.protein - existing.payload.protein,
-        carbs: finalPayload.carbs - existing.payload.carbs,
-        fat: finalPayload.fat - existing.payload.fat,
-        meals: 0,
-      });
+      if (existing.payload.date !== finalPayload.date) {
+        applyDailyNutritionDelta(existing.payload.date, {
+          calories: -existing.payload.calories,
+          protein: -existing.payload.protein,
+          carbs: -existing.payload.carbs,
+          fat: -existing.payload.fat,
+          meals: -1,
+        });
+        applyDailyNutritionDelta(finalPayload.date, {
+          calories: finalPayload.calories,
+          protein: finalPayload.protein,
+          carbs: finalPayload.carbs,
+          fat: finalPayload.fat,
+          meals: 1,
+        });
+      } else {
+        applyDailyNutritionDelta(finalPayload.date, {
+          calories: finalPayload.calories - existing.payload.calories,
+          protein: finalPayload.protein - existing.payload.protein,
+          carbs: finalPayload.carbs - existing.payload.carbs,
+          fat: finalPayload.fat - existing.payload.fat,
+          meals: 0,
+        });
+      }
 
       if (mock) {
         showToast(`Updated "${finalPayload.name}"`, 'success');
@@ -1799,8 +1903,6 @@ export function App() {
     return nutritionLog.filter((e) => e.payload.date === today).length;
   }, [nutritionLog]);
 
-  const todayIso = getTodayISO();
-
   const latestWeight = useMemo<WeightLogEntry | null>(() => {
     const localLatest = weightLog[0] ?? null;
     const sheetLatest = weeklyStats?.latestWeight ?? null;
@@ -1829,10 +1931,29 @@ export function App() {
   const currentWeightLb = latestWeight?.weight ?? 202.5;
   const todayWeightLogged = latestWeight?.date === todayIso;
 
+  useEffect(() => {
+    todayIsoRef.current = todayIso;
+  }, [todayIso]);
+
+  useEffect(() => {
+    stepsByDateRef.current = stepsByDate;
+  }, [stepsByDate]);
+
+  useEffect(() => {
+    weeklyStatsRef.current = weeklyStats;
+  }, [weeklyStats]);
+
+  useEffect(() => {
+    currentWeightLbRef.current = currentWeightLb;
+  }, [currentWeightLb]);
+
   const selectedDayStepsEntry = useMemo(() => {
     const local = stepsByDate[selectedNutritionDate];
     const sheet =
       weeklyStats?.todaySteps?.date === selectedNutritionDate ? weeklyStats.todaySteps : null;
+    if (local && local.status !== 'synced') {
+      return { steps: local.steps, caloriesBurned: local.caloriesBurned };
+    }
     if (local && sheet) {
       return local.steps >= sheet.steps
         ? { steps: local.steps, caloriesBurned: local.caloriesBurned }
@@ -1846,6 +1967,9 @@ export function App() {
   const todayStepsEntry = useMemo(() => {
     const local = stepsByDate[todayIso];
     const sheet = weeklyStats?.todaySteps?.date === todayIso ? weeklyStats.todaySteps : null;
+    if (local && local.status !== 'synced') {
+      return { steps: local.steps, caloriesBurned: local.caloriesBurned };
+    }
     if (local && sheet) {
       return local.steps >= sheet.steps
         ? { steps: local.steps, caloriesBurned: local.caloriesBurned }
@@ -1989,40 +2113,82 @@ export function App() {
   );
 
   const handleSaveSteps = useCallback(
-    (steps: number, caloriesBurned: number, dateOverride?: string) => {
-      triggerHaptic(15, settings.hapticsEnabled);
-      const date = dateOverride || selectedNutritionDate || getTodayISO();
+    (
+      steps: number,
+      caloriesBurned: number,
+      options?: {
+        dateOverride?: string;
+        source?: 'manual' | 'health_sync';
+        silent?: boolean;
+        skipCloudPost?: boolean;
+      }
+    ) => {
+      const silent = Boolean(options?.silent);
+      const source = options?.source ?? 'manual';
+      const skipCloudPost = Boolean(options?.skipCloudPost);
+      if (!silent) {
+        triggerHaptic(15, settings.hapticsEnabled);
+      }
+      const date = options?.dateOverride || selectedNutritionDate || getTodayISO();
       const mock = settings.apiUrl.trim() === '';
+      const safeSteps = Math.max(0, Math.round(steps));
+      const weightUsed = currentWeightLbRef.current;
       const computedBurn =
-        caloriesBurned > 0 ? caloriesBurned : calculateStepCalories(steps, currentWeightLb);
+        caloriesBurned > 0 ? caloriesBurned : calculateStepCalories(safeSteps, weightUsed);
       const stepsPayload = {
         type: 'steps' as const,
         date,
-        steps,
+        steps: safeSteps,
         caloriesBurned: computedBurn,
-        weightUsed: currentWeightLb,
-        source: 'manual' as const,
+        weightUsed,
+        source,
       };
 
       setStepsByDate((prev) => ({
         ...prev,
         [date]: {
           date,
-          steps,
+          steps: safeSteps,
           caloriesBurned: computedBurn,
           updatedAt: new Date().toISOString(),
           status: mock ? 'mock' : 'pending',
         },
       }));
 
+      setWeeklyStats((prev) => {
+        if (!prev || prev.todaySteps?.date !== date) return prev;
+        return {
+          ...prev,
+          todaySteps: {
+            date,
+            steps: safeSteps,
+            caloriesBurned: computedBurn,
+          },
+        };
+      });
+
       if (mock) {
-        showToast(`${steps.toLocaleString()} steps (+${computedBurn} kcal)`, 'success');
+        if (!silent) {
+          showToast(`${safeSteps.toLocaleString()} steps (+${computedBurn} kcal)`, 'success');
+        }
         return;
       }
 
+      if (skipCloudPost) {
+        return;
+      }
+
+      if (stepCloudSyncTimerRef.current) {
+        window.clearTimeout(stepCloudSyncTimerRef.current);
+        stepCloudSyncTimerRef.current = null;
+      }
+      lastCloudSyncedStepsRef.current = { date, steps: safeSteps };
+
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         enqueueMiscSync(stepsPayload);
-        showToast(`Offline — ${steps.toLocaleString()} steps queued to sync`, 'warning');
+        if (!silent) {
+          showToast(`Offline — ${safeSteps.toLocaleString()} steps queued to sync`, 'warning');
+        }
         return;
       }
 
@@ -2031,15 +2197,21 @@ export function App() {
           setStepsByDate((prev) =>
             prev[date] ? { ...prev, [date]: { ...prev[date], status: 'synced' } } : prev
           );
-          showToast(`Synced ${steps.toLocaleString()} steps (+${computedBurn} kcal)`, 'success');
+          if (!silent) {
+            showToast(
+              `Synced ${safeSteps.toLocaleString()} steps (+${computedBurn} kcal)`,
+              'success'
+            );
+          }
         })
         .catch(() => {
           enqueueMiscSync(stepsPayload);
-          showToast(`Saved ${steps.toLocaleString()} steps offline to retry`, 'warning');
+          if (!silent) {
+            showToast(`Saved ${safeSteps.toLocaleString()} steps offline to retry`, 'warning');
+          }
         });
     },
     [
-      currentWeightLb,
       enqueueMiscSync,
       selectedNutritionDate,
       settings.apiUrl,
@@ -2171,9 +2343,9 @@ export function App() {
 
   // Sync hardware pedometer steps when running inside the Android APK
   const handleSyncNativeSteps = useCallback(
-    async (announce = true) => {
+    async (announce = true, promptPermission = true) => {
       if (!isNativeAndroidApp()) return;
-      const res = await readNativePhoneSteps();
+      const res = await readNativePhoneSteps(promptPermission);
       if (!res) return;
       if (res.permissionDenied) {
         if (announce) {
@@ -2181,26 +2353,152 @@ export function App() {
         }
         return;
       }
+      const nowToday = getTodayISO();
       if (res.available && res.steps > 0) {
-        const currentSteps = todayStepsEntry.steps;
+        const localSteps = stepsByDateRef.current[nowToday]?.steps ?? 0;
+        const sheetSteps =
+          weeklyStatsRef.current?.todaySteps?.date === nowToday
+            ? weeklyStatsRef.current.todaySteps.steps
+            : 0;
+        const currentSteps = Math.max(localSteps, sheetSteps);
         if (res.steps > currentSteps || announce) {
           const nextSteps = Math.max(res.steps, currentSteps);
-          const burn = calculateStepCalories(nextSteps, currentWeightLb);
+          const burn = calculateStepCalories(nextSteps, currentWeightLbRef.current);
           // Phone pedometer only measures TODAY — never write it to whichever day is selected
-          handleSaveSteps(nextSteps, burn, getTodayISO());
+          handleSaveSteps(nextSteps, burn, {
+            dateOverride: nowToday,
+            source: 'health_sync',
+            silent: !announce,
+          });
         }
       } else if (announce) {
         showToast('Step sensor active — walk a few steps to update', 'info');
       }
     },
-    [currentWeightLb, handleSaveSteps, showToast, todayStepsEntry.steps]
+    [handleSaveSteps, showToast]
   );
 
-  // Auto-read hardware steps on launch inside Android APK
   useEffect(() => {
-    if (isNativeAndroidApp()) {
-      void handleSyncNativeSteps(false);
-    }
+    syncNativeStepsRef.current = handleSyncNativeSteps;
+  }, [handleSyncNativeSteps]);
+
+  // Midnight rollover check (for long-lived Android singleTask sessions)
+  useEffect(() => {
+    const syncTodayIfRolledOver = () => {
+      const fresh = getTodayISO();
+      const prevToday = todayIsoRef.current;
+      if (fresh !== prevToday) {
+        todayIsoRef.current = fresh;
+        setTodayIso(fresh);
+        setSelectedNutritionDate((sel) => (sel === prevToday ? fresh : sel));
+        if (isNativeAndroidApp()) {
+          void handleSyncNativeSteps(false, false);
+        }
+      }
+    };
+
+    const intervalId = window.setInterval(syncTodayIfRolledOver, 60_000);
+    const onFocus = () => {
+      syncTodayIfRolledOver();
+      if (isNativeAndroidApp()) {
+        void handleSyncNativeSteps(false, false);
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncTodayIfRolledOver();
+        if (isNativeAndroidApp()) {
+          void handleSyncNativeSteps(false, false);
+        }
+      } else if (document.visibilityState === 'hidden' && isNativeAndroidApp()) {
+        // Flush any debounced live step update to Google Sheets before backgrounding
+        if (stepCloudSyncTimerRef.current) {
+          window.clearTimeout(stepCloudSyncTimerRef.current);
+          stepCloudSyncTimerRef.current = null;
+          const nowToday = getTodayISO();
+          const cur = stepsByDateRef.current[nowToday];
+          if (
+            cur &&
+            cur.steps > 0 &&
+            (lastCloudSyncedStepsRef.current.date !== nowToday ||
+              cur.steps > lastCloudSyncedStepsRef.current.steps)
+          ) {
+            handleSaveSteps(cur.steps, cur.caloriesBurned, {
+              dateOverride: nowToday,
+              source: 'health_sync',
+              silent: true,
+            });
+          }
+        }
+      }
+    };
+
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [handleSaveSteps, handleSyncNativeSteps]);
+
+  // Auto-read hardware steps on launch & stream live step updates while foregrounded
+  useEffect(() => {
+    if (!isNativeAndroidApp()) return;
+    void handleSyncNativeSteps(false, true);
+
+    const unsubscribe = subscribeNativeStepUpdates((res) => {
+      if (!res.available || res.steps <= 0) return;
+      const nowToday = getTodayISO();
+      const localSteps = stepsByDateRef.current[nowToday]?.steps ?? 0;
+      const sheetSteps =
+        weeklyStatsRef.current?.todaySteps?.date === nowToday
+          ? weeklyStatsRef.current.todaySteps.steps
+          : 0;
+      const currentSteps = Math.max(localSteps, sheetSteps);
+      if (res.steps <= currentSteps) return;
+
+      const burn = calculateStepCalories(res.steps, currentWeightLbRef.current);
+      const lastSynced = lastCloudSyncedStepsRef.current;
+      const deltaFromCloud =
+        lastSynced.date === nowToday ? res.steps - lastSynced.steps : res.steps;
+
+      if (deltaFromCloud >= 250) {
+        handleSaveSteps(res.steps, burn, {
+          dateOverride: nowToday,
+          source: 'health_sync',
+          silent: true,
+        });
+      } else {
+        handleSaveSteps(res.steps, burn, {
+          dateOverride: nowToday,
+          source: 'health_sync',
+          silent: true,
+          skipCloudPost: true,
+        });
+        if (stepCloudSyncTimerRef.current) {
+          window.clearTimeout(stepCloudSyncTimerRef.current);
+        }
+        const capturedSteps = res.steps;
+        const capturedBurn = burn;
+        stepCloudSyncTimerRef.current = window.setTimeout(() => {
+          stepCloudSyncTimerRef.current = null;
+          handleSaveSteps(capturedSteps, capturedBurn, {
+            dateOverride: nowToday,
+            source: 'health_sync',
+            silent: true,
+          });
+        }, 30_000);
+      }
+    });
+
+    return () => {
+      unsubscribe();
+      if (stepCloudSyncTimerRef.current) {
+        window.clearTimeout(stepCloudSyncTimerRef.current);
+        stepCloudSyncTimerRef.current = null;
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -2366,7 +2664,7 @@ export function App() {
                   </h2>
                   <p className="mt-1.5 max-w-xs text-sm text-zinc-400">
                     {isMockMode
-                      ? 'Great workout. Add an extra exercise or refresh to reload the sample mock queue.'
+                      ? 'Connect your Google Sheet in Settings to load your workout queue, or add an ad-hoc exercise below.'
                       : 'Your workout queue is clear. Add an ad-hoc exercise or refresh to check for new sets.'}
                   </p>
 
@@ -2380,19 +2678,29 @@ export function App() {
                       <span>Add Ad-Hoc Exercise</span>
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={handleRefresh}
-                      disabled={isSyncing}
-                      className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-zinc-800/80 px-4 text-sm font-bold text-zinc-100 transition hover:bg-zinc-800 active:scale-[0.98] disabled:opacity-60"
-                    >
-                      <RefreshCw
-                        className={`h-4 w-4 text-emerald-400 ${
-                          isSyncing ? 'animate-spin' : ''
-                        }`}
-                      />
-                      <span>{isMockMode ? 'Reload Mock Queue' : 'Refresh Queue'}</span>
-                    </button>
+                    {isMockMode ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowSettings(true)}
+                        className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-zinc-800/80 px-4 text-sm font-bold text-zinc-100 transition hover:bg-zinc-800 active:scale-[0.98]"
+                      >
+                        <span>Connect Google Sheet</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleRefresh}
+                        disabled={isSyncing}
+                        className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-zinc-800/80 px-4 text-sm font-bold text-zinc-100 transition hover:bg-zinc-800 active:scale-[0.98] disabled:opacity-60"
+                      >
+                        <RefreshCw
+                          className={`h-4 w-4 text-emerald-400 ${
+                            isSyncing ? 'animate-spin' : ''
+                          }`}
+                        />
+                        <span>Refresh Queue</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               ) : (

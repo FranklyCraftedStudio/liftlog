@@ -65,6 +65,19 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
             // Ignore per-frame decode misses
           }
         );
+
+        if (cancelled && qrInstance) {
+          const inst = qrInstance;
+          qrInstance = null;
+          try {
+            if (inst.isScanning) {
+              await inst.stop();
+            }
+            inst.clear();
+          } catch {
+            // Ignore cleanup errors
+          }
+        }
       } catch (err) {
         if (!cancelled) {
           const msg =

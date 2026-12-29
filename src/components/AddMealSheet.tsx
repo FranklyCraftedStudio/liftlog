@@ -129,6 +129,7 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
 
   const [isBusy, setIsBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const wasEditingRef = useRef(false);
 
   useEffect(() => {
     if (open) {
@@ -137,6 +138,7 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
       setSaveToMemory(false);
 
       if (editingEntry) {
+        wasEditingRef.current = true;
         const p = editingEntry.payload;
         setMode('manual');
         setSource(p.source);
@@ -153,6 +155,20 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
         setRememberBarcode(false);
         setShowScanner(false);
       } else {
+        if (wasEditingRef.current) {
+          wasEditingRef.current = false;
+          setName('');
+          setCalories(0);
+          setProtein(0);
+          setCarbs(0);
+          setFat(0);
+          setServingLabel('1 serving');
+          setNotes('');
+          setProduct(null);
+          setActiveBarcode(null);
+          setRememberBarcode(false);
+          setConfidence(null);
+        }
         setMode(initialMode);
         setSource(initialMode === 'saved' ? 'saved' : initialMode);
         setMeal(getDefaultMealByHour());
@@ -592,7 +608,7 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
           </div>
 
           {/* Scrollable Content */}
-          <form onSubmit={handleSubmit} className="app-scroll flex-1 space-y-4 px-4 py-4">
+          <form noValidate onSubmit={handleSubmit} className="app-scroll flex-1 space-y-4 px-4 py-4">
             {/* Error Banner */}
             {errorMsg && (
               <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs font-medium text-amber-200">
@@ -1087,7 +1103,8 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                   <input
                     id="macro-cal"
                     type="number"
-                    inputMode="numeric"
+                    inputMode="decimal"
+                    step="any"
                     min={0}
                     max={9999}
                     value={calories}
@@ -1107,7 +1124,8 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                   <input
                     id="macro-pro"
                     type="number"
-                    inputMode="numeric"
+                    inputMode="decimal"
+                    step="any"
                     min={0}
                     max={999}
                     value={protein}
@@ -1127,7 +1145,8 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                   <input
                     id="macro-carbs"
                     type="number"
-                    inputMode="numeric"
+                    inputMode="decimal"
+                    step="any"
                     min={0}
                     max={999}
                     value={carbs}
@@ -1147,7 +1166,8 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                   <input
                     id="macro-fat"
                     type="number"
-                    inputMode="numeric"
+                    inputMode="decimal"
+                    step="any"
                     min={0}
                     max={999}
                     value={fat}

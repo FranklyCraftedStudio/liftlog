@@ -8,8 +8,6 @@ import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.os.Build;
-import android.os.Handler;
-import android.os.Looper;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
@@ -35,26 +33,67 @@ import java.util.Locale;
 )
 public class LiftLogNativePlugin extends Plugin {
 
-    private static final String STEP_PREFS = "liftlog_step_prefs";
-    private static final String KEY_BASELINE_DATE = "baseline_date";
-    private static final String KEY_BASELINE_RAW = "baseline_raw";
-    private static final String KEY_LAST_TODAY_STEPS = "last_today_steps";
+    private SensorManager sensorManager;
+    private SensorEventListener liveStepListener;
+    private int lastEmittedSteps = -1;
+    private int lastWidgetRefreshSteps = -1;
+
+    @Override
+    public void load() {
+        super.load();
+        StepTracker.scheduleMidnightRollover(getContext());
+        startLiveStepListenerIfPermitted();
+    }
+
+    @Override
+    protected void handleOnResume() {
+        super.handleOnResume();
+        StepTracker.scheduleMidnightRollover(getContext());
+        startLiveStepListenerIfPermitted();
+    }
+
+    @Override
+    protected void handleOnPause() {
+        stopLiveStepListener();
+        super.handleOnPause();
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        stopLiveStepListener();
+        super.handleOnDestroy();
+    }
 
     @PluginMethod
     public void getSteps(PluginCall call) {
+        boolean promptPermission = call.getBoolean("promptPermission", true);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             if (getPermissionState("activity") != PermissionState.GRANTED) {
-                requestPermissionForAlias("activity", call, "activityPermsCallback");
+                if (promptPermission) {
+                    requestPermissionForAlias("activity", call, "activityPermsCallback");
+                } else {
+                    JSObject res = new JSObject();
+                    res.put("available", false);
+                    res.put("permissionDenied", true);
+                    res.put("steps", 0);
+                    call.resolve(res);
+                }
                 return;
             }
         }
-        readHardwareStepCounter(call);
+        startLiveStepListenerIfPermitted();
+        StepTracker.sampleOnce(getContext(), 2500L, snapshot -> call.resolve(toJSObject(snapshot)));
     }
 
     @PermissionCallback
     private void activityPermsCallback(PluginCall call) {
         if (getPermissionState("activity") == PermissionState.GRANTED) {
-            readHardwareStepCounter(call);
+            startLiveStepListenerIfPermitted();
+            StepTracker.sampleOnce(
+                getContext(),
+                2500L,
+                snapshot -> call.resolve(toJSObject(snapshot))
+            );
         } else {
             JSObject res = new JSObject();
             res.put("available", false);
@@ -64,58 +103,45 @@ public class LiftLogNativePlugin extends Plugin {
         }
     }
 
-    private void readHardwareStepCounter(PluginCall call) {
+    private void startLiveStepListenerIfPermitted() {
+        if (liveStepListener != null) {
+            return;
+        }
         Context context = getContext();
-        SensorManager sensorManager = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
-        if (sensorManager == null) {
-            resolveUnavailable(call);
+        if (context == null || !StepTracker.hasStepPermission(context)) {
             return;
         }
-
-        Sensor stepSensor = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER);
+        SensorManager manager = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
+        if (manager == null) {
+            return;
+        }
+        Sensor stepSensor = manager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER);
         if (stepSensor == null) {
-            resolveUnavailable(call);
             return;
         }
 
-        final String today = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
-        final SharedPreferences prefs = context.getSharedPreferences(STEP_PREFS, Context.MODE_PRIVATE);
-        final Handler handler = new Handler(Looper.getMainLooper());
-        final boolean[] resolved = { false };
-
-        final SensorEventListener listener = new SensorEventListener() {
+        final Context appContext = context.getApplicationContext();
+        SensorEventListener listener = new SensorEventListener() {
             @Override
             public void onSensorChanged(SensorEvent event) {
-                if (resolved[0] || event == null || event.values == null || event.values.length == 0) {
+                if (event == null || event.values == null || event.values.length == 0) {
                     return;
                 }
-                resolved[0] = true;
-                sensorManager.unregisterListener(this);
-
                 int rawBootSteps = Math.round(event.values[0]);
-                String savedDate = prefs.getString(KEY_BASELINE_DATE, "");
-                int savedBaseline = prefs.getInt(KEY_BASELINE_RAW, -1);
+                StepTracker.StepSnapshot snapshot = StepTracker.recordRawSteps(appContext, rawBootSteps);
 
-                int todaySteps;
-                if (!today.equals(savedDate) || savedBaseline < 0 || rawBootSteps < savedBaseline) {
-                    // First reading of the day or after a device reboot
-                    prefs.edit()
-                        .putString(KEY_BASELINE_DATE, today)
-                        .putInt(KEY_BASELINE_RAW, rawBootSteps)
-                        .putInt(KEY_LAST_TODAY_STEPS, 0)
-                        .apply();
-                    todaySteps = 0;
-                } else {
-                    todaySteps = Math.max(0, rawBootSteps - savedBaseline);
-                    prefs.edit().putInt(KEY_LAST_TODAY_STEPS, todaySteps).apply();
+                if (snapshot.steps != lastEmittedSteps) {
+                    lastEmittedSteps = snapshot.steps;
+                    notifyListeners("stepsUpdated", toJSObject(snapshot));
                 }
 
-                JSObject res = new JSObject();
-                res.put("available", true);
-                res.put("steps", todaySteps);
-                res.put("rawBootSteps", rawBootSteps);
-                res.put("source", "hardware_pedometer");
-                call.resolve(res);
+                if (
+                    lastWidgetRefreshSteps < 0 ||
+                    Math.abs(snapshot.steps - lastWidgetRefreshSteps) >= 50
+                ) {
+                    lastWidgetRefreshSteps = snapshot.steps;
+                    LiftLogWidgetProvider.updateAllWidgets(appContext);
+                }
             }
 
             @Override
@@ -124,29 +150,41 @@ public class LiftLogNativePlugin extends Plugin {
             }
         };
 
-        sensorManager.registerListener(listener, stepSensor, SensorManager.SENSOR_DELAY_FASTEST);
-
-        // Fallback timeout if phone is completely still and sensor doesn't emit immediately
-        handler.postDelayed(() -> {
-            if (!resolved[0]) {
-                resolved[0] = true;
-                sensorManager.unregisterListener(listener);
-                String savedDate = prefs.getString(KEY_BASELINE_DATE, "");
-                int cached = today.equals(savedDate) ? prefs.getInt(KEY_LAST_TODAY_STEPS, 0) : 0;
-                JSObject res = new JSObject();
-                res.put("available", true);
-                res.put("steps", cached);
-                res.put("source", "hardware_pedometer_cached");
-                call.resolve(res);
+        try {
+            boolean registered =
+                manager.registerListener(listener, stepSensor, SensorManager.SENSOR_DELAY_NORMAL);
+            if (registered) {
+                sensorManager = manager;
+                liveStepListener = listener;
             }
-        }, 2500);
+        } catch (Exception ignored) {
+            sensorManager = null;
+            liveStepListener = null;
+        }
     }
 
-    private void resolveUnavailable(PluginCall call) {
+    private void stopLiveStepListener() {
+        if (sensorManager != null && liveStepListener != null) {
+            try {
+                sensorManager.unregisterListener(liveStepListener);
+            } catch (Exception ignored) {
+                // No-op
+            }
+        }
+        liveStepListener = null;
+    }
+
+    private JSObject toJSObject(StepTracker.StepSnapshot snapshot) {
         JSObject res = new JSObject();
-        res.put("available", false);
-        res.put("steps", 0);
-        call.resolve(res);
+        res.put("available", snapshot.available);
+        res.put("steps", snapshot.steps);
+        res.put("rawBootSteps", snapshot.rawBootSteps);
+        res.put("date", snapshot.date);
+        res.put("source", snapshot.source);
+        if ("permission_denied".equals(snapshot.source)) {
+            res.put("permissionDenied", true);
+        }
+        return res;
     }
 
     @PluginMethod
@@ -172,6 +210,7 @@ public class LiftLogNativePlugin extends Plugin {
             .apply();
 
         LiftLogWidgetProvider.updateAllWidgets(context);
+        StepTracker.scheduleMidnightRollover(context);
 
         JSObject res = new JSObject();
         res.put("ok", true);

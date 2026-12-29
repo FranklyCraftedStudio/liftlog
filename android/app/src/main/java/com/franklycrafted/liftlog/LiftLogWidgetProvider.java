@@ -21,6 +21,15 @@ public class LiftLogWidgetProvider extends AppWidgetProvider {
         for (int appWidgetId : appWidgetIds) {
             updateSingleWidget(context, appWidgetManager, appWidgetId);
         }
+
+        if (StepTracker.hasStepPermission(context) && StepTracker.hasStepSensor(context)) {
+            final Context appContext = context.getApplicationContext();
+            StepTracker.sampleOnce(appContext, 1500L, snapshot -> {
+                if (snapshot.available) {
+                    updateAllWidgets(appContext);
+                }
+            });
+        }
     }
 
     public static void updateAllWidgets(Context context) {

@@ -1,5 +1,5 @@
 import React from 'react';
-import { CloudOff, Dumbbell, Heart, RefreshCw, Settings, WifiOff } from 'lucide-react';
+import { CloudOff, Dumbbell, Flame, Heart, RefreshCw, Settings, WifiOff } from 'lucide-react';
 import { formatHeaderDate } from '../config';
 import type { HeartRateStatus } from '../utils/heartRate';
 
@@ -8,6 +8,7 @@ interface HeaderBarProps {
   isOnline: boolean;
   isSyncing: boolean;
   pendingCount: number;
+  streak: number;
   hrStatus: HeartRateStatus;
   currentBpm: number | null;
   onRefresh: () => void;
@@ -21,6 +22,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   isOnline,
   isSyncing,
   pendingCount,
+  streak,
   hrStatus,
   currentBpm,
   onRefresh,
@@ -76,6 +78,17 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
+          {streak > 0 && (
+            <div
+              title={`${streak}-day streak`}
+              aria-label={`${streak} day streak`}
+              className="flex min-h-[44px] items-center gap-1 rounded-xl border border-orange-500/40 bg-orange-500/15 px-2.5 text-xs font-bold text-orange-200"
+            >
+              <Flame className="h-4 w-4 fill-orange-500 text-orange-400" />
+              <span className="tabular-nums">{streak}</span>
+            </div>
+          )}
+
           {/* Live Heart Rate Pill */}
           <button
             type="button"

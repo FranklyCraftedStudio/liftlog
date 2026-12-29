@@ -120,7 +120,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
         </div>
 
-        <form onSubmit={handleSave} className="app-scroll flex-1 space-y-5 px-4 py-4">
+        <form noValidate onSubmit={handleSave} className="app-scroll flex-1 space-y-5 px-4 py-4">
           {/* Google Apps Script Endpoint */}
           <div>
             <div className="mb-1.5 flex items-center justify-between">
@@ -276,7 +276,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   inputMode="numeric"
                   min={500}
                   max={8000}
-                  step={50}
+                  step="any"
                   value={calorieTarget}
                   onChange={(e) => setCalorieTarget(Number(e.target.value) || 0)}
                   className="mt-0.5 w-full bg-transparent text-xl font-extrabold tabular-nums text-white outline-none"
@@ -296,7 +296,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   inputMode="numeric"
                   min={20}
                   max={500}
-                  step={5}
+                  step="any"
                   value={proteinTarget}
                   onChange={(e) => setProteinTarget(Number(e.target.value) || 0)}
                   className="mt-0.5 w-full bg-transparent text-xl font-extrabold tabular-nums text-emerald-300 outline-none"

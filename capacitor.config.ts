@@ -5,7 +5,8 @@ const config: CapacitorConfig = {
   appName: 'LiftLog',
   webDir: 'dist',
   server: {
-    url: 'https://franklycraftedstudio.github.io/liftlog/',
+    url: 'https://franklycraftedstudio.github.io',
+    appStartPath: '/liftlog/',
     cleartext: false,
   },
   android: {

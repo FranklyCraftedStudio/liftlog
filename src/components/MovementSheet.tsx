@@ -80,6 +80,7 @@ export const MovementSheet: React.FC<MovementSheetProps> = ({
 
   if (!open) return null;
 
+  const isPastDay = Boolean(targetDate && targetDate !== getTodayISO());
   const estimatedStepBurn = calculateStepCalories(stepsDraft, currentWeightLb);
 
   const handleSaveStepsSubmit = (e: React.FormEvent) => {
@@ -124,9 +125,16 @@ export const MovementSheet: React.FC<MovementSheetProps> = ({
           <div className="mx-auto mb-2.5 h-1 w-10 rounded-full bg-zinc-700 sm:hidden" />
           <div className="flex items-center justify-between">
             <div>
-              <h2 className="text-lg font-extrabold tracking-tight text-white">
-                Movement &amp; Burn
-              </h2>
+              <div className="flex items-center gap-2">
+                <h2 className="text-lg font-extrabold tracking-tight text-white">
+                  Movement &amp; Burn
+                </h2>
+                {isPastDay && targetDate && (
+                  <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-300">
+                    {targetDate}
+                  </span>
+                )}
+              </div>
               <p className="text-xs text-zinc-400">
                 Daily steps + explicit workout burn ({Math.round(currentWeightLb)} lb basis)
               </p>
@@ -171,7 +179,7 @@ export const MovementSheet: React.FC<MovementSheetProps> = ({
 
         <div className="app-scroll flex-1 px-4 py-4">
           {section === 'steps' ? (
-            <form onSubmit={handleSaveStepsSubmit} className="space-y-4">
+            <form noValidate onSubmit={handleSaveStepsSubmit} className="space-y-4">
               <div className="rounded-2xl border border-emerald-500/25 bg-zinc-950/85 p-4 text-center">
                 <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
                   Estimated Movement Burn
@@ -186,7 +194,7 @@ export const MovementSheet: React.FC<MovementSheetProps> = ({
               </div>
 
               <NumberStepper
-                label="Today's Steps"
+                label={isPastDay && targetDate ? `Steps (${targetDate})` : "Today's Steps"}
                 unit="steps"
                 value={stepsDraft}
                 step={500}
@@ -215,13 +223,15 @@ export const MovementSheet: React.FC<MovementSheetProps> = ({
               <div className="flex items-start gap-2 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3 text-[11px] leading-relaxed text-zinc-400">
                 <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
                 <span>
-                  {isNativeAndroidApp()
-                    ? 'Running as the LiftLog Android app! Tap Sync Phone Steps below to read your S23 Ultra hardware pedometer directly.'
-                    : 'Chrome PWAs cannot read Android step sensors directly. Install the LiftLog Android APK for automatic phone pedometer syncing and Home Screen widgets.'}
+                  {!isNativeAndroidApp()
+                    ? 'Chrome PWAs cannot read Android step sensors directly. Install the LiftLog Android APK for automatic phone pedometer syncing and Home Screen widgets.'
+                    : isPastDay
+                      ? 'The phone pedometer only tracks today’s live steps. Enter steps manually to adjust a past day.'
+                      : 'Running as the LiftLog Android app! Steps sync automatically from your phone pedometer, or tap Sync Phone Step Sensor below.'}
                 </span>
               </div>
 
-              {isNativeAndroidApp() && onSyncNativeSteps && (
+              {isNativeAndroidApp() && !isPastDay && onSyncNativeSteps && (
                 <button
                   type="button"
                   onClick={onSyncNativeSteps}
@@ -237,11 +247,11 @@ export const MovementSheet: React.FC<MovementSheetProps> = ({
                 className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-base font-extrabold text-zinc-950 shadow-md shadow-emerald-500/20 transition active:scale-[0.98]"
               >
                 <Check className="h-5 w-5" strokeWidth={3} />
-                <span>Save Today&apos;s Steps</span>
+                <span>{isPastDay ? 'Save Steps' : "Save Today's Steps"}</span>
               </button>
             </form>
           ) : (
-            <form onSubmit={handleLogWorkoutSubmit} className="space-y-4">
+            <form noValidate onSubmit={handleLogWorkoutSubmit} className="space-y-4">
               <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-200/90">
                 Normal lifting sets on the <strong>Workouts</strong> tab do{' '}
                 <strong>not</strong> auto-add calories. Only workouts you explicitly mark here (or
@@ -355,7 +365,8 @@ export const MovementSheet: React.FC<MovementSheetProps> = ({
                   <input
                     id="burn-kcal-input"
                     type="number"
-                    inputMode="numeric"
+                    inputMode="decimal"
+                    step="any"
                     min={0}
                     max={4000}
                     value={customCalories}

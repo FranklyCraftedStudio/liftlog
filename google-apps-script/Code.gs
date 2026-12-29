@@ -223,8 +223,7 @@ function sendSundayNutritionRecap() {
     throw new Error('Could not determine recipient email address.');
   }
 
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const today = parseIsoDateLocal_(Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd'));
   const thisSunday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - today.getDay());
   const startSunday = new Date(thisSunday.getFullYear(), thisSunday.getMonth(), thisSunday.getDate() - 7);
   const endSaturday = new Date(thisSunday.getFullYear(), thisSunday.getMonth(), thisSunday.getDate() - 1);
@@ -411,7 +410,8 @@ function sendSundayNutritionRecap() {
 
 function readWeeklyStats_(ss, tz) {
   const dash = ss.getSheetByName(DASHBOARD_SHEET_NAME);
-  const currentWeekTab = getWeeklyTabName_(new Date());
+  const todayInTz = parseIsoDateLocal_(Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd'));
+  const currentWeekTab = getWeeklyTabName_(todayInTz);
 
   const totals = {
     exercisesLogged: 0,
@@ -1019,8 +1019,10 @@ function handleStepsPost_(payload) {
   }
 
   sheet
-    .getRange(targetRow, 1, 1, 9)
-    .setValues([[dateObj, 'steps', 'Daily Steps', '', steps, burn, true, source, '']]);
+    .getRange(targetRow, 1, 1, 10)
+    .setValues([
+      [dateObj, 'steps', 'Daily Steps', '', steps, burn, true, source, '', 'steps-' + dateStr],
+    ]);
   sheet.getRange(targetRow, 1).setNumberFormat('yyyy-mm-dd');
 
   SpreadsheetApp.flush();
