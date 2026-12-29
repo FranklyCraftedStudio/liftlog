@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Check, Search, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, History, Search, X } from 'lucide-react';
 import {
   getMuscleBadgeStyle,
   getTodayISO,
@@ -7,24 +7,31 @@ import {
   MUSCLE_GROUPS,
   RIR_OPTIONS,
 } from '../config';
-import type { LogSetPayload } from '../types';
+import type { LogSetPayload, SessionLogEntry } from '../types';
+import { useModalBackHandler } from '../utils/backStack';
 import { triggerHaptic } from '../utils/feedback';
 import { NumberStepper } from './NumberStepper';
 
 interface AddExerciseSheetProps {
   open: boolean;
   exercises: string[];
+  sessionLog?: SessionLogEntry[];
+  editingEntry?: SessionLogEntry | null;
   hapticsEnabled: boolean;
   onClose: () => void;
   onLogExercise: (payload: LogSetPayload) => void;
+  onUpdateExercise?: (localId: string, payload: LogSetPayload) => void;
 }
 
 export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
   open,
   exercises,
+  sessionLog = [],
+  editingEntry = null,
   hapticsEnabled,
   onClose,
   onLogExercise,
+  onUpdateExercise,
 }) => {
   const [query, setQuery] = useState('');
   const [showSuggestions, setShowSuggestions] = useState(false);
@@ -34,6 +41,62 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
   const [sets, setSets] = useState<number>(3);
   const [rir, setRir] = useState<string>('');
   const [notes, setNotes] = useState<string>('');
+  const wasEditingRef = useRef(false);
+  const lastAutofilledRef = useRef<string>('');
+
+  useModalBackHandler(open, onClose);
+
+  // Latest entry per exercise name (case-insensitive) for auto-fill
+  const latestByExercise = useMemo(() => {
+    const map = new Map<string, SessionLogEntry>();
+    for (const entry of sessionLog) {
+      const key = entry.payload.exercise.trim().toLowerCase();
+      if (!key) continue;
+      const existing = map.get(key);
+      if (
+        !existing ||
+        entry.payload.date > existing.payload.date ||
+        (entry.payload.date === existing.payload.date && entry.loggedAt > existing.loggedAt)
+      ) {
+        map.set(key, entry);
+      }
+    }
+    return map;
+  }, [sessionLog]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (editingEntry) {
+      wasEditingRef.current = true;
+      const p = editingEntry.payload;
+      setQuery(p.exercise);
+      setMuscleGroup(p.muscleGroup);
+      setWeight(p.weight);
+      setReps(p.reps);
+      setSets(p.sets);
+      setRir(p.rir ?? '');
+      setNotes(p.notes ?? '');
+      setShowSuggestions(false);
+    } else if (wasEditingRef.current) {
+      wasEditingRef.current = false;
+      lastAutofilledRef.current = '';
+      setQuery('');
+      setMuscleGroup('Chest');
+      setWeight(45);
+      setReps(10);
+      setSets(3);
+      setRir('');
+      setNotes('');
+      setShowSuggestions(false);
+    }
+  }, [open, editingEntry]);
+
+  const matchedLastEntry = useMemo(() => {
+    if (editingEntry) return null;
+    const key = query.trim().toLowerCase();
+    if (!key) return null;
+    return latestByExercise.get(key) ?? null;
+  }, [editingEntry, latestByExercise, query]);
 
   const filteredExercises = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -43,10 +106,27 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
 
   if (!open) return null;
 
+  const applyAutofillFromHistory = (name: string) => {
+    if (editingEntry) return;
+    const key = name.trim().toLowerCase();
+    if (!key || lastAutofilledRef.current === key) return;
+    const prev = latestByExercise.get(key);
+    if (prev) {
+      lastAutofilledRef.current = key;
+      setMuscleGroup(prev.payload.muscleGroup || inferMuscleGroup(name));
+      setWeight(prev.payload.weight);
+      setReps(prev.payload.reps);
+      setSets(prev.payload.sets);
+    } else {
+      const guessed = inferMuscleGroup(name);
+      if (guessed !== 'Other') setMuscleGroup(guessed);
+    }
+  };
+
   const handleSelectSuggestion = (name: string) => {
     triggerHaptic(10, hapticsEnabled);
     setQuery(name);
-    setMuscleGroup(inferMuscleGroup(name));
+    applyAutofillFromHistory(name);
     setShowSuggestions(false);
   };
 
@@ -61,8 +141,9 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
     if (!exerciseName) return;
 
     const payload: LogSetPayload = {
-      queueId: '',
-      date: getTodayISO(),
+      entryId: editingEntry?.payload.entryId ?? editingEntry?.localId,
+      queueId: editingEntry?.payload.queueId ?? '',
+      date: editingEntry ? editingEntry.payload.date : getTodayISO(),
       muscleGroup,
       exercise: exerciseName,
       sets: Math.max(1, Math.round(sets)),
@@ -72,9 +153,14 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
       notes: notes.trim(),
     };
 
-    onLogExercise(payload);
+    if (editingEntry && onUpdateExercise) {
+      onUpdateExercise(editingEntry.localId, payload);
+    } else {
+      onLogExercise(payload);
+    }
 
     // Reset form for next quick ad-hoc entry
+    lastAutofilledRef.current = '';
     setQuery('');
     setRir('');
     setNotes('');
@@ -99,10 +185,21 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
           <div className="mx-auto mb-2.5 h-1 w-10 rounded-full bg-zinc-700 sm:hidden" />
           <div className="flex items-center justify-between">
             <div>
-              <h2 className="text-lg font-extrabold tracking-tight text-white">
-                Add Exercise
-              </h2>
-              <p className="text-xs text-zinc-400">Log an unqueued or extra set</p>
+              <div className="flex items-center gap-2">
+                <h2 className="text-lg font-extrabold tracking-tight text-white">
+                  {editingEntry ? 'Edit Logged Set' : 'Add Exercise'}
+                </h2>
+                {editingEntry && (
+                  <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-300">
+                    {editingEntry.payload.date}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-zinc-400">
+                {editingEntry
+                  ? 'Update weight, reps, sets, RIR, or notes'
+                  : 'Log an unqueued or extra set'}
+              </p>
             </div>
             <button
               type="button"
@@ -137,9 +234,8 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
                   const val = e.target.value;
                   setQuery(val);
                   setShowSuggestions(true);
-                  if (val.trim().length >= 3) {
-                    const guessed = inferMuscleGroup(val);
-                    if (guessed !== 'Other') setMuscleGroup(guessed);
+                  if (!editingEntry && val.trim().length >= 3) {
+                    applyAutofillFromHistory(val);
                   }
                 }}
                 placeholder="Search or type exercise name..."
@@ -179,6 +275,16 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
                     </span>
                   </button>
                 ))}
+              </div>
+            )}
+
+            {matchedLastEntry && (
+              <div className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-bold text-emerald-300">
+                <History className="h-3 w-3 shrink-0" />
+                <span>
+                  Last: {matchedLastEntry.payload.sets}×{matchedLastEntry.payload.reps} @{' '}
+                  {matchedLastEntry.payload.weight} lb · {matchedLastEntry.payload.date}
+                </span>
               </div>
             )}
           </div>
@@ -305,7 +411,7 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
             className="flex min-h-[54px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-base font-extrabold text-zinc-950 shadow-md shadow-emerald-500/20 transition hover:bg-emerald-400 active:scale-[0.98] disabled:bg-zinc-800 disabled:text-zinc-500 disabled:shadow-none"
           >
             <Check className="h-5 w-5" strokeWidth={3} />
-            <span>Log Exercise</span>
+            <span>{editingEntry ? 'Save Changes' : 'Log Exercise'}</span>
           </button>
         </form>
       </div>

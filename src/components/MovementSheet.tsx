@@ -13,6 +13,7 @@ import type {
   ActivityBurnPayload,
   ActivityIntensity,
 } from '../types';
+import { useModalBackHandler } from '../utils/backStack';
 import { triggerHaptic } from '../utils/feedback';
 import { isNativeAndroidApp } from '../utils/nativeBridge';
 import { NumberStepper } from './NumberStepper';
@@ -61,6 +62,8 @@ export const MovementSheet: React.FC<MovementSheetProps> = ({
   const [caloriesEdited, setCaloriesEdited] = useState<boolean>(false);
   const [countInBudget, setCountInBudget] = useState<boolean>(true);
   const [notes, setNotes] = useState<string>('');
+
+  useModalBackHandler(open, onClose);
 
   useEffect(() => {
     if (open) {

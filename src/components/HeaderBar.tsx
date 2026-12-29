@@ -1,7 +1,6 @@
 import React from 'react';
-import { CloudOff, Dumbbell, Flame, Heart, RefreshCw, Settings, WifiOff } from 'lucide-react';
+import { CloudOff, Dumbbell, Flame, RefreshCw, Settings, WifiOff } from 'lucide-react';
 import { formatHeaderDate } from '../config';
-import type { HeartRateStatus } from '../utils/heartRate';
 
 interface HeaderBarProps {
   isMockMode: boolean;
@@ -9,11 +8,8 @@ interface HeaderBarProps {
   isSyncing: boolean;
   pendingCount: number;
   streak: number;
-  hrStatus: HeartRateStatus;
-  currentBpm: number | null;
   onRefresh: () => void;
   onRetryOffline: () => void;
-  onOpenHeartRate: () => void;
   onOpenSettings: () => void;
 }
 
@@ -23,16 +19,11 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   isSyncing,
   pendingCount,
   streak,
-  hrStatus,
-  currentBpm,
   onRefresh,
   onRetryOffline,
-  onOpenHeartRate,
   onOpenSettings,
 }) => {
   const todayLabel = formatHeaderDate();
-  const hrConnected = hrStatus === 'connected';
-  const hrConnecting = hrStatus === 'connecting';
 
   return (
     <header className="pt-safe shrink-0 border-b border-zinc-800/80 bg-zinc-950/95 backdrop-blur-md">
@@ -88,35 +79,6 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
               <span className="tabular-nums">{streak}</span>
             </div>
           )}
-
-          {/* Live Heart Rate Pill */}
-          <button
-            type="button"
-            onClick={onOpenHeartRate}
-            aria-label={
-              hrConnected && currentBpm !== null
-                ? `Live heart rate ${currentBpm} BPM`
-                : 'Connect heart rate monitor'
-            }
-            className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border px-2.5 text-xs font-bold transition active:scale-95 ${
-              hrConnected
-                ? 'border-rose-500/45 bg-rose-500/15 text-rose-200'
-                : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
-            }`}
-          >
-            <Heart
-              className={`h-4 w-4 ${
-                hrConnected
-                  ? 'fill-rose-500 text-rose-400 animate-pulse'
-                  : hrConnecting
-                    ? 'animate-pulse text-rose-400'
-                    : 'text-rose-400/80'
-              }`}
-            />
-            <span className="tabular-nums">
-              {hrConnected ? (currentBpm ?? '--') : hrConnecting ? '...' : 'HR'}
-            </span>
-          </button>
 
           <button
             type="button"

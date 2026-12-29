@@ -51,10 +51,11 @@ function doGet() {
     getOrCreateActivitySheet_(ss);
 
     const queue = readActiveQueue_(ss, tz);
-    const exercises = readAllExercises_(ss, queue);
-    const stats = readWeeklyStats_(ss, tz);
+    const weekScan = scanWorkbookWeeks_(ss, tz);
+    const exercises = mergeExercises_(ss, queue, weekScan.exercises);
     const library = readSavedLibrary_(ss);
-    const history = readMultiDayHistory_(ss, tz);
+    const stats = readWeeklyStats_(ss, tz, weekScan.latestWeight, library.targets);
+    const history = readMultiDayHistory_(ss, tz, weekScan);
     return jsonResponse_({
       schemaVersion: 2,
       queue: queue,
@@ -62,6 +63,7 @@ function doGet() {
       stats: stats,
       savedMeals: library.savedMeals,
       customBarcodes: library.customBarcodes,
+      targets: library.targets,
       history: history,
     });
   } catch (err) {
@@ -82,7 +84,7 @@ function doPost(e) {
     const rawBody = e && e.postData && e.postData.contents ? e.postData.contents : '{}';
     const payload = JSON.parse(rawBody);
 
-    // Route Nutrition, Weight, Steps, and Explicit Workout Burn logs
+    // Route Nutrition, Weight, Steps, Set Edits/Deletes, and Explicit Workout Burn logs
     const payloadType = String(payload.type || '').toLowerCase();
     if (payloadType === 'nutrition') {
       return handleNutritionPost_(payload);
@@ -104,6 +106,12 @@ function doPost(e) {
     }
     if (payloadType === 'delete_activity') {
       return handleActivityDelete_(payload);
+    }
+    if (payloadType === 'update_set') {
+      return handleLiftUpdate_(payload);
+    }
+    if (payloadType === 'delete_set') {
+      return handleLiftDelete_(payload);
     }
     if (payloadType === 'sync_library') {
       return handleSyncLibraryPost_(payload);
@@ -129,48 +137,32 @@ function doPost(e) {
     const notes =
       payload.notes !== undefined && payload.notes !== null ? String(payload.notes).trim() : '';
     const queueId = String(payload.queueId || '').trim();
+    const isRetry = payload.isRetry === true;
 
     const tabName = getWeeklyTabName_(dateObj);
-    const weekSheet = ss.getSheetByName(tabName);
-    if (!weekSheet) {
-      return jsonResponse_({
-        ok: false,
-        error: 'Weekly tab "' + tabName + '" was not found in this spreadsheet.',
+    const weekSheet = getOrCreateWeeklySheet_(ss, tz, dateObj);
+
+    if (isRetry) {
+      const existingRow = findLiftRow_(weekSheet, tz, {
+        date: dateStr,
+        exercise: exercise,
+        sets: sets,
+        reps: reps,
+        weight: weight,
+        rir: rir,
+        notes: notes,
+        requireExact: true,
       });
+      if (existingRow >= 9) {
+        if (queueId) {
+          removeQueueItemById_(ss, queueId);
+        }
+        SpreadsheetApp.flush();
+        return jsonResponse_({ ok: true, tab: tabName, row: existingRow, deduplicated: true });
+      }
     }
 
-    const targetRow = findOrInsertNextLiftRow_(weekSheet);
-
-    // Write B:G with real Date object in Col B so Dashboard & Lift History formulas work
-    weekSheet
-      .getRange(targetRow, 2, 1, 6)
-      .setValues([[dateObj, muscleGroup, exercise, sets, reps, weight]]);
-    weekSheet.getRange(targetRow, 2).setNumberFormat('yyyy-mm-dd');
-
-    // Preserve Col H Volume formula (or restore if empty)
-    const volCell = weekSheet.getRange(targetRow, 8);
-    if (!volCell.getFormula()) {
-      volCell
-        .setFormula(
-          '=IF(AND(ISNUMBER(E' +
-            targetRow +
-            '),ISNUMBER(F' +
-            targetRow +
-            '),ISNUMBER(G' +
-            targetRow +
-            ')),E' +
-            targetRow +
-            '*F' +
-            targetRow +
-            '*G' +
-            targetRow +
-            ',"—")'
-        )
-        .setNumberFormat('#,##0');
-    }
-
-    // Write I:J (RIR / Effort, Notes)
-    weekSheet.getRange(targetRow, 9, 1, 2).setValues([[rir, notes]]);
+    const targetRow = writeLiftRow_(weekSheet, dateObj, muscleGroup, exercise, sets, reps, weight, rir, notes);
 
     if (queueId) {
       removeQueueItemById_(ss, queueId);
@@ -238,7 +230,11 @@ function sendSundayNutritionRecap() {
     ' ' +
     endSaturday.getDate();
 
-  const stats = readWeeklyStats_(ss, tz);
+  const syncedTargets = readSyncedTargets_(ss);
+  const calorieTarget = syncedTargets.calorieTarget;
+  const proteinTarget = syncedTargets.proteinTarget;
+
+  const stats = readWeeklyStats_(ss, tz, null, syncedTargets);
   const dailyMap = {};
   for (let i = 0; i < stats.dailyNutrition.length; i++) {
     dailyMap[stats.dailyNutrition[i].date] = stats.dailyNutrition[i];
@@ -264,7 +260,7 @@ function sendSundayNutritionRecap() {
       sumPro += row.protein;
       sumCarb += row.carbs;
       sumFat += row.fat;
-      if (row.protein >= DEFAULT_PROTEIN_TARGET) proteinHitDays++;
+      if (row.protein >= proteinTarget) proteinHitDays++;
     }
   }
 
@@ -289,7 +285,7 @@ function sendSundayNutritionRecap() {
     .map(function (item) {
       const s = item.stat;
       const hitBadge =
-        s.protein >= DEFAULT_PROTEIN_TARGET
+        s.protein >= proteinTarget
           ? '<span style="color:#10b981;font-weight:700;">✓</span>'
           : '<span style="color:#71717a;">—</span>';
       return (
@@ -351,14 +347,14 @@ function sendSundayNutritionRecap() {
     '<div style="font-size:22px;font-weight:800;color:#ffffff;margin-top:4px;">' +
     (loggedDays > 0 ? avgCal.toLocaleString() : '—') +
     ' <span style="font-size:12px;color:#71717a;">/ ' +
-    DEFAULT_CALORIE_TARGET.toLocaleString() +
+    calorieTarget.toLocaleString() +
     '</span></div></td>' +
     '<td style="background:#18181b;border:1px solid #065f46;border-radius:12px;padding:12px;width:50%;">' +
     '<div style="font-size:11px;color:#34d399;text-transform:uppercase;font-weight:700;">Avg Daily Protein</div>' +
     '<div style="font-size:22px;font-weight:800;color:#34d399;margin-top:4px;">' +
     (loggedDays > 0 ? avgPro + 'g' : '—') +
     ' <span style="font-size:12px;color:#71717a;">/ ' +
-    DEFAULT_PROTEIN_TARGET +
+    proteinTarget +
     'g</span></div></td>' +
     '</tr></table>' +
     '<div style="margin-top:10px;font-size:13px;color:#d4d4d8;">' +
@@ -408,17 +404,18 @@ function sendSundayNutritionRecap() {
 
 /* ==================== Stats Readers ==================== */
 
-function readWeeklyStats_(ss, tz) {
+function readWeeklyStats_(ss, tz, precomputedLatestWeight, precomputedTargets) {
   const dash = ss.getSheetByName(DASHBOARD_SHEET_NAME);
   const todayInTz = parseIsoDateLocal_(Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd'));
   const currentWeekTab = getWeeklyTabName_(todayInTz);
+  const resolvedTargets = precomputedTargets || readSyncedTargets_(ss);
 
   const totals = {
     exercisesLogged: 0,
     liftingDays: 0,
     cardioSessions: 0,
     currentRetaDose: '—',
-    proteinTarget: DEFAULT_PROTEIN_TARGET,
+    proteinTarget: resolvedTargets.proteinTarget,
   };
   const weeks = [];
   const prs = [];
@@ -487,7 +484,8 @@ function readWeeklyStats_(ss, tz) {
 
   // Daily Nutrition aggregation (last 21 days) from Nutrition_Log
   const dailyNutrition = readDailyNutrition_(ss, tz, 21);
-  const latestWeight = readLatestWeight_(ss, tz);
+  const latestWeight =
+    precomputedLatestWeight !== undefined ? precomputedLatestWeight : readLatestWeight_(ss, tz);
   const activityToday = readTodayActivity_(ss, tz);
 
   return {
@@ -587,7 +585,7 @@ function readActiveQueue_(ss, tz) {
   return queue;
 }
 
-function readAllExercises_(ss, queue) {
+function mergeExercises_(ss, queue, weekExercises) {
   const set = {};
 
   const historySheet = ss.getSheetByName(LIFT_HISTORY_SHEET_NAME);
@@ -601,21 +599,8 @@ function readAllExercises_(ss, queue) {
     }
   }
 
-  const sheets = ss.getSheets();
-  for (let s = 0; s < sheets.length; s++) {
-    const sh = sheets[s];
-    if (sh.getName().indexOf('Wk of ') !== 0) continue;
-    const totalRow = findTotalRow_(sh);
-    const numRows = totalRow - 9;
-    if (numRows <= 0) continue;
-
-    const exVals = sh.getRange(9, 4, numRows, 1).getValues();
-    for (let r = 0; r < exVals.length; r++) {
-      const name = String(exVals[r][0] || '').trim();
-      if (name && name !== 'Exercise' && name !== '—') {
-        set[name] = true;
-      }
-    }
+  for (let i = 0; i < weekExercises.length; i++) {
+    set[weekExercises[i]] = true;
   }
 
   for (let q = 0; q < queue.length; q++) {
@@ -625,6 +610,368 @@ function readAllExercises_(ss, queue) {
   return Object.keys(set).sort(function (a, b) {
     return a.localeCompare(b);
   });
+}
+
+function scanWorkbookWeeks_(ss, tz) {
+  const exercisesSet = {};
+  const lifts = [];
+  const weights = [];
+  let latestWeight = null;
+
+  const sheets = ss.getSheets();
+  for (let s = 0; s < sheets.length; s++) {
+    const sh = sheets[s];
+    const tabName = sh.getName();
+    if (tabName.indexOf('Wk of ') !== 0) continue;
+
+    const lastRow = sh.getLastRow();
+    if (lastRow < 9) continue;
+
+    // Single bulk read covering lifts (rows 9..totalRow) AND Daily Morning Weigh-In table (up to row 100)
+    const maxR = Math.min(lastRow, 100);
+    const allRows = sh.getRange(9, 2, maxR - 8, 9).getValues();
+
+    let totalIdx = -1;
+    for (let i = 0; i < allRows.length; i++) {
+      if (String(allRows[i][0] || '').trim().toLowerCase() === 'total') {
+        totalIdx = i;
+        break;
+      }
+    }
+    const liftEndIdx = totalIdx >= 0 ? totalIdx : Math.min(allRows.length, 37);
+
+    for (let i = 0; i < liftEndIdx; i++) {
+      const lr = allRows[i];
+      const ex = String(lr[2] || '').trim();
+      if (!ex || ex === 'Exercise' || ex === '—') continue;
+      exercisesSet[ex] = true;
+
+      const rawDate = lr[0];
+      const iso =
+        rawDate instanceof Date && !isNaN(rawDate.getTime())
+          ? Utilities.formatDate(rawDate, tz, 'yyyy-MM-dd')
+          : String(rawDate || '').trim();
+      if (!iso || iso.indexOf('20') !== 0) continue;
+
+      lifts.push({
+        tab: tabName,
+        row: 9 + i,
+        date: iso,
+        muscleGroup: String(lr[1] || 'Other').trim(),
+        exercise: ex,
+        sets: Math.max(1, Math.round(Number(lr[3]) || 1)),
+        reps: Math.max(1, Math.round(Number(lr[4]) || 1)),
+        weight: Number(lr[5]) || 0,
+        rir: String(lr[7] || '').trim(),
+        notes: String(lr[8] || '').trim(),
+      });
+    }
+
+    // Weigh-in rows start around row 55 (index 46 in allRows)
+    const wtStartIdx = Math.max(0, 55 - 9);
+    for (let w = wtStartIdx; w < allRows.length; w++) {
+      const rawDate = allRows[w][0];
+      const wt = Number(allRows[w][2]);
+      if (!wt || wt < 60 || wt > 500) continue;
+      const iso =
+        rawDate instanceof Date && !isNaN(rawDate.getTime())
+          ? Utilities.formatDate(rawDate, tz, 'yyyy-MM-dd')
+          : String(rawDate || '').trim();
+      if (!iso || iso.indexOf('20') !== 0) continue;
+      const roundedWt = Math.round(wt * 10) / 10;
+      weights.push({
+        tab: tabName,
+        date: iso,
+        weight: roundedWt,
+        notes: String(allRows[w][3] || '').trim(),
+      });
+      if (!latestWeight || iso > latestWeight.date) {
+        latestWeight = { date: iso, weight: roundedWt };
+      }
+    }
+  }
+
+  return {
+    exercises: Object.keys(exercisesSet),
+    lifts: lifts,
+    weights: weights,
+    latestWeight: latestWeight,
+  };
+}
+
+function getOrCreateWeeklySheet_(ss, tz, dateObj) {
+  const sunday = new Date(dateObj.getFullYear(), dateObj.getMonth(), dateObj.getDate());
+  sunday.setDate(sunday.getDate() - sunday.getDay());
+  const tabName = getWeeklyTabName_(sunday);
+  const existing = ss.getSheetByName(tabName);
+  if (existing) {
+    return existing;
+  }
+
+  // Clone the latest existing "Wk of ..." sheet so formatting, Dashboard links & formulas stay intact
+  const sheets = ss.getSheets();
+  let templateSheet = null;
+  let templateDate = null;
+  for (let i = 0; i < sheets.length; i++) {
+    const sh = sheets[i];
+    const name = sh.getName();
+    if (name.indexOf('Wk of ') !== 0) continue;
+    if (!templateSheet) {
+      templateSheet = sh;
+    }
+    const lastCheck = Math.min(sh.getLastRow(), 70);
+    if (lastCheck >= 9) {
+      const firstDateRaw = sh.getRange(9, 2).getValue();
+      const dt = firstDateRaw instanceof Date && !isNaN(firstDateRaw.getTime()) ? firstDateRaw : null;
+      if (dt && (!templateDate || dt > templateDate)) {
+        templateDate = dt;
+        templateSheet = sh;
+      }
+    }
+  }
+
+  if (templateSheet) {
+    const newSheet = templateSheet.copyTo(ss);
+    newSheet.setName(tabName);
+    const totalRow = findTotalRow_(newSheet);
+    const liftRows = totalRow - 9;
+    if (liftRows > 0) {
+      // Clear B:G and I:J while preserving Col H Volume formulas!
+      newSheet.getRange(9, 2, liftRows, 6).clearContent();
+      newSheet.getRange(9, 9, liftRows, 2).clearContent();
+    }
+
+    // Clear previous Daily Morning Weigh-In entries and update the 7 dates to the new Sun-Sat week
+    const maxR = Math.min(newSheet.getLastRow(), 120);
+    if (maxR >= 50) {
+      const colB = newSheet.getRange(1, 2, maxR, 1).getValues();
+      for (let i = 0; i < colB.length; i++) {
+        if (String(colB[i][0] || '').toLowerCase().indexOf('daily morning weigh-in') !== -1) {
+          const startRow = i + 3;
+          const dateValues = [];
+          for (let d = 0; d < 7; d++) {
+            const dayDt = new Date(sunday.getFullYear(), sunday.getMonth(), sunday.getDate() + d);
+            dateValues.push([dayDt]);
+          }
+          newSheet.getRange(startRow, 2, 7, 1).setValues(dateValues).setNumberFormat('yyyy-mm-dd');
+          newSheet.getRange(startRow, 4, 7, 2).clearContent();
+          break;
+        }
+      }
+    }
+
+    return newSheet;
+  }
+
+  // Fallback: create a clean weekly sheet if no template exists yet
+  const fresh = ss.insertSheet(tabName);
+  fresh
+    .getRange(8, 2, 1, 9)
+    .setValues([
+      ['Date', 'Muscle Group', 'Exercise', 'Sets', 'Reps', 'Weight (lb)', 'Volume (lb)', 'RIR / Effort', 'Notes'],
+    ])
+    .setFontWeight('bold');
+  const volFormulas = [];
+  for (let r = 9; r <= 45; r++) {
+    volFormulas.push([
+      '=IF(AND(ISNUMBER(E' + r + '),ISNUMBER(F' + r + '),ISNUMBER(G' + r + ')),E' + r + '*F' + r + '*G' + r + ',"—")',
+    ]);
+  }
+  fresh.getRange(9, 8, 37, 1).setFormulas(volFormulas).setNumberFormat('#,##0');
+  fresh.getRange(46, 2).setValue('Total').setFontWeight('bold');
+  fresh.getRange(46, 8).setFormula('=SUM(H9:H45)').setNumberFormat('#,##0');
+  fresh.getRange(59, 2).setValue('Daily Morning Weigh-In').setFontWeight('bold');
+  fresh.getRange(61, 2, 1, 4).setValues([['Date', 'Day', 'Weight (lb)', 'Notes']]).setFontWeight('bold');
+  const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const wtDates = [];
+  for (let d = 0; d < 7; d++) {
+    const dayDt = new Date(sunday.getFullYear(), sunday.getMonth(), sunday.getDate() + d);
+    wtDates.push([dayDt, days[d]]);
+  }
+  fresh.getRange(62, 2, 7, 2).setValues(wtDates);
+  fresh.getRange(62, 2, 7, 1).setNumberFormat('yyyy-mm-dd');
+  return fresh;
+}
+
+function writeLiftRow_(weekSheet, dateObj, muscleGroup, exercise, sets, reps, weight, rir, notes) {
+  const targetRow = findOrInsertNextLiftRow_(weekSheet);
+
+  // Write B:G with real Date object in Col B so Dashboard & Lift History formulas work
+  weekSheet
+    .getRange(targetRow, 2, 1, 6)
+    .setValues([[dateObj, muscleGroup, exercise, sets, reps, weight]]);
+  weekSheet.getRange(targetRow, 2).setNumberFormat('yyyy-mm-dd');
+
+  // Preserve Col H Volume formula (or restore if empty)
+  const volCell = weekSheet.getRange(targetRow, 8);
+  if (!volCell.getFormula()) {
+    volCell
+      .setFormula(
+        '=IF(AND(ISNUMBER(E' +
+          targetRow +
+          '),ISNUMBER(F' +
+          targetRow +
+          '),ISNUMBER(G' +
+          targetRow +
+          ')),E' +
+          targetRow +
+          '*F' +
+          targetRow +
+          '*G' +
+          targetRow +
+          ',"—")'
+      )
+      .setNumberFormat('#,##0');
+  }
+
+  // Write I:J (RIR / Effort, Notes)
+  weekSheet.getRange(targetRow, 9, 1, 2).setValues([[rir, notes]]);
+  return targetRow;
+}
+
+function findLiftRow_(weekSheet, tz, opts) {
+  const totalRow = findTotalRow_(weekSheet);
+  const slotCount = totalRow - 9;
+  if (slotCount <= 0) return -1;
+
+  const rows = weekSheet.getRange(9, 2, slotCount, 9).getValues();
+  const targetDate = String(opts.date || '').trim();
+  const targetEx = String(opts.exercise || '').trim().toLowerCase();
+  const targetSets = Math.round(Number(opts.sets));
+  const targetReps = Math.round(Number(opts.reps));
+  const targetWeight = Number(opts.weight);
+  const targetRir = opts.rir !== undefined ? String(opts.rir || '').trim() : null;
+  const targetNotes = opts.notes !== undefined ? String(opts.notes || '').trim() : null;
+  const requireExact = opts.requireExact === true;
+
+  const hintRow = Number(opts.row);
+  if (!requireExact && hintRow >= 9 && hintRow < totalRow) {
+    const r = rows[hintRow - 9];
+    const rowIso =
+      r[0] instanceof Date && !isNaN(r[0].getTime())
+        ? Utilities.formatDate(r[0], tz, 'yyyy-MM-dd')
+        : String(r[0] || '').trim();
+    if (
+      (!targetDate || rowIso === targetDate) &&
+      (!targetEx || String(r[2] || '').trim().toLowerCase() === targetEx)
+    ) {
+      return hintRow;
+    }
+  }
+
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const r = rows[i];
+    const rowIso =
+      r[0] instanceof Date && !isNaN(r[0].getTime())
+        ? Utilities.formatDate(r[0], tz, 'yyyy-MM-dd')
+        : String(r[0] || '').trim();
+    const rowEx = String(r[2] || '').trim().toLowerCase();
+    const rowSets = Math.round(Number(r[3]) || 0);
+    const rowReps = Math.round(Number(r[4]) || 0);
+    const rowWeight = Number(r[5]) || 0;
+    if (rowIso !== targetDate || rowEx !== targetEx) continue;
+    if (!isNaN(targetSets) && rowSets !== targetSets) continue;
+    if (!isNaN(targetReps) && rowReps !== targetReps) continue;
+    if (!isNaN(targetWeight) && Math.abs(rowWeight - targetWeight) > 0.001) continue;
+    if (requireExact) {
+      const rowRir = String(r[7] || '').trim();
+      const rowNotes = String(r[8] || '').trim();
+      if (targetRir !== null && rowRir !== targetRir) continue;
+      if (targetNotes !== null && rowNotes !== targetNotes) continue;
+    }
+    return 9 + i;
+  }
+
+  return -1;
+}
+
+function handleLiftUpdate_(payload) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const tz = ss.getSpreadsheetTimeZone();
+  const setObj = payload.set || {};
+  const newDateStr =
+    String(setObj.date || '').trim() || Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+  const newDateObj = parseIsoDateLocal_(newDateStr);
+  const newTabName = getWeeklyTabName_(newDateObj);
+
+  const prevDateStr = String(payload.previousDate || newDateStr).trim();
+  const prevDateObj = parseIsoDateLocal_(prevDateStr);
+  const prevTabName = String(payload.tab || getWeeklyTabName_(prevDateObj)).trim();
+  const prevSheet = ss.getSheetByName(prevTabName);
+
+  const exercise = String(setObj.exercise || payload.previousExercise || '').trim();
+  const muscleGroup = String(setObj.muscleGroup || 'Other').trim();
+  const sets = Math.max(1, Math.round(Number(setObj.sets) || 1));
+  const reps = Math.max(1, Math.round(Number(setObj.reps) || 1));
+  const weight = Number(setObj.weight) || 0;
+  const rir = setObj.rir !== undefined && setObj.rir !== null ? String(setObj.rir).trim() : '';
+  const notes =
+    setObj.notes !== undefined && setObj.notes !== null ? String(setObj.notes).trim() : '';
+
+  let matchedRow = -1;
+  if (prevSheet) {
+    matchedRow = findLiftRow_(prevSheet, tz, {
+      row: payload.row,
+      date: prevDateStr,
+      exercise: payload.previousExercise || exercise,
+      sets: payload.previousSets,
+      reps: payload.previousReps,
+      weight: payload.previousWeight,
+    });
+  }
+
+  if (prevSheet && matchedRow >= 9 && prevTabName === newTabName) {
+    prevSheet
+      .getRange(matchedRow, 2, 1, 6)
+      .setValues([[newDateObj, muscleGroup, exercise, sets, reps, weight]]);
+    prevSheet.getRange(matchedRow, 2).setNumberFormat('yyyy-mm-dd');
+    prevSheet.getRange(matchedRow, 9, 1, 2).setValues([[rir, notes]]);
+    SpreadsheetApp.flush();
+    return jsonResponse_({ ok: true, tab: newTabName, row: matchedRow });
+  }
+
+  if (prevSheet && matchedRow >= 9) {
+    prevSheet.getRange(matchedRow, 2, 1, 6).clearContent();
+    prevSheet.getRange(matchedRow, 9, 1, 2).clearContent();
+  }
+
+  const targetSheet = getOrCreateWeeklySheet_(ss, tz, newDateObj);
+  const newRow = writeLiftRow_(targetSheet, newDateObj, muscleGroup, exercise, sets, reps, weight, rir, notes);
+  SpreadsheetApp.flush();
+  return jsonResponse_({ ok: true, tab: newTabName, row: newRow });
+}
+
+function handleLiftDelete_(payload) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const tz = ss.getSpreadsheetTimeZone();
+  const dateStr = String(payload.date || '').trim();
+  const tabName = String(payload.tab || getWeeklyTabName_(parseIsoDateLocal_(dateStr))).trim();
+  const weekSheet = ss.getSheetByName(tabName);
+  if (!weekSheet) {
+    return jsonResponse_({ ok: true, tab: tabName, row: 0 });
+  }
+
+  const matchedRow = findLiftRow_(weekSheet, tz, {
+    row: payload.row,
+    date: dateStr,
+    exercise: payload.exercise,
+    sets: payload.sets,
+    reps: payload.reps,
+    weight: payload.weight,
+  });
+
+  if (matchedRow >= 9) {
+    // Clear B:G and I:J while preserving Col H Volume formula so slot is cleanly recycled
+    weekSheet.getRange(matchedRow, 2, 1, 6).clearContent();
+    weekSheet.getRange(matchedRow, 9, 1, 2).clearContent();
+    SpreadsheetApp.flush();
+  }
+
+  return jsonResponse_({ ok: true, tab: tabName, row: matchedRow });
+}
+
+function readAllExercises_(ss, queue) {
+  return mergeExercises_(ss, queue, scanWorkbookWeeks_(ss, ss.getSpreadsheetTimeZone()).exercises);
 }
 
 function findTotalRow_(weekSheet) {
@@ -743,8 +1090,14 @@ function handleNutritionPost_(payload) {
     String(payload.time || '').trim() || Utilities.formatDate(new Date(), tz, 'h:mm a');
   const entryId = String(payload.entryId || '').trim();
 
-  const nextRow = Math.max(2, sheet.getLastRow() + 1);
-  sheet.getRange(nextRow, 1, 1, 12).setValues([
+  // Idempotent upsert: if entryId already exists in Nutrition_Log, update instead of duplicating
+  let targetRow = entryId
+    ? findNutritionRow_(sheet, tz, { entryId: entryId })
+    : -1;
+  if (targetRow === -1) {
+    targetRow = Math.max(2, sheet.getLastRow() + 1);
+  }
+  sheet.getRange(targetRow, 1, 1, 12).setValues([
     [
       dateObj,
       timeStr,
@@ -760,10 +1113,10 @@ function handleNutritionPost_(payload) {
       entryId,
     ],
   ]);
-  sheet.getRange(nextRow, 1).setNumberFormat('yyyy-mm-dd');
+  sheet.getRange(targetRow, 1).setNumberFormat('yyyy-mm-dd');
 
   SpreadsheetApp.flush();
-  return jsonResponse_({ ok: true, tab: NUTRITION_SHEET_NAME, row: nextRow });
+  return jsonResponse_({ ok: true, tab: NUTRITION_SHEET_NAME, row: targetRow });
 }
 
 function findNutritionRow_(sheet, tz, opts) {
@@ -908,11 +1261,7 @@ function handleWeightPost_(payload) {
     String(payload.date || '').trim() || Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
   const dateObj = parseIsoDateLocal_(dateStr);
   const tabName = getWeeklyTabName_(dateObj);
-  const weekSheet = ss.getSheetByName(tabName);
-
-  if (!weekSheet) {
-    return jsonResponse_({ ok: false, error: 'Weekly tab "' + tabName + '" not found.' });
-  }
+  const weekSheet = getOrCreateWeeklySheet_(ss, tz, dateObj);
 
   // Locate "Daily Morning Weigh-In" table in Col B (normally rows 59..68)
   const lastRow = Math.min(weekSheet.getLastRow(), 120);
@@ -1045,16 +1394,29 @@ function handleActivityPost_(payload) {
   const notes = String(payload.notes || '').trim();
   const entryId = String(payload.entryId || '').trim();
 
-  const nextRow = Math.max(2, sheet.getLastRow() + 1);
+  // Idempotent upsert: if entryId already exists in Activity_Log, update instead of duplicating
+  let targetRow = -1;
+  if (entryId && sheet.getLastRow() >= 2) {
+    const idCol = sheet.getRange(2, 10, sheet.getLastRow() - 1, 1).getValues();
+    for (let i = idCol.length - 1; i >= 0; i--) {
+      if (String(idCol[i][0] || '').trim() === entryId) {
+        targetRow = i + 2;
+        break;
+      }
+    }
+  }
+  if (targetRow === -1) {
+    targetRow = Math.max(2, sheet.getLastRow() + 1);
+  }
   sheet
-    .getRange(nextRow, 1, 1, 10)
+    .getRange(targetRow, 1, 1, 10)
     .setValues([
       [dateObj, 'workout', activity, duration, '', burn, countInBudget, source, notes, entryId],
     ]);
-  sheet.getRange(nextRow, 1).setNumberFormat('yyyy-mm-dd');
+  sheet.getRange(targetRow, 1).setNumberFormat('yyyy-mm-dd');
 
   SpreadsheetApp.flush();
-  return jsonResponse_({ ok: true, tab: ACTIVITY_SHEET_NAME, row: nextRow });
+  return jsonResponse_({ ok: true, tab: ACTIVITY_SHEET_NAME, row: targetRow });
 }
 
 function handleActivityDelete_(payload) {
@@ -1204,13 +1566,18 @@ function getOrCreateSavedLibrarySheet_(ss) {
 
 function readSavedLibrary_(ss) {
   const sheet = ss.getSheetByName(SAVED_LIBRARY_SHEET_NAME);
+  const defaultTargets = {
+    calorieTarget: DEFAULT_CALORIE_TARGET,
+    proteinTarget: DEFAULT_PROTEIN_TARGET,
+  };
   if (!sheet || sheet.getLastRow() < 2) {
-    return { savedMeals: [], customBarcodes: {} };
+    return { savedMeals: [], customBarcodes: {}, targets: defaultTargets };
   }
 
   const rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, 5).getValues();
   const savedMeals = [];
   const customBarcodes = {};
+  let targets = defaultTargets;
 
   for (let i = 0; i < rows.length; i++) {
     const kind = String(rows[i][0] || '').trim();
@@ -1223,13 +1590,28 @@ function readSavedLibrary_(ss) {
         savedMeals.push(parsed);
       } else if (kind === 'barcode' && key && parsed && parsed.barcode) {
         customBarcodes[key] = parsed;
+      } else if (kind === 'settings' && key === 'targets' && parsed) {
+        targets = {
+          calorieTarget:
+            Number(parsed.calorieTarget) >= 500
+              ? Math.round(Number(parsed.calorieTarget))
+              : DEFAULT_CALORIE_TARGET,
+          proteinTarget:
+            Number(parsed.proteinTarget) >= 20
+              ? Math.round(Number(parsed.proteinTarget))
+              : DEFAULT_PROTEIN_TARGET,
+        };
       }
     } catch (e) {
       // Ignore malformed rows
     }
   }
 
-  return { savedMeals: savedMeals, customBarcodes: customBarcodes };
+  return { savedMeals: savedMeals, customBarcodes: customBarcodes, targets: targets };
+}
+
+function readSyncedTargets_(ss) {
+  return readSavedLibrary_(ss).targets;
 }
 
 function handleSyncLibraryPost_(payload) {
@@ -1240,6 +1622,22 @@ function handleSyncLibraryPost_(payload) {
     payload.customBarcodes && typeof payload.customBarcodes === 'object'
       ? payload.customBarcodes
       : {};
+
+  // Preserve existing synced targets if payload omitted them
+  const existingTargets = readSyncedTargets_(ss);
+  const incomingTargets =
+    payload.targets && typeof payload.targets === 'object'
+      ? {
+          calorieTarget:
+            Number(payload.targets.calorieTarget) >= 500
+              ? Math.round(Number(payload.targets.calorieTarget))
+              : existingTargets.calorieTarget,
+          proteinTarget:
+            Number(payload.targets.proteinTarget) >= 20
+              ? Math.round(Number(payload.targets.proteinTarget))
+              : existingTargets.proteinTarget,
+        }
+      : existingTargets;
 
   const nowIso = new Date().toISOString();
   const outRows = [];
@@ -1264,6 +1662,8 @@ function handleSyncLibraryPost_(payload) {
     outRows.push(['barcode', String(code), String(prod.name || code), nowIso, JSON.stringify(prod)]);
   }
 
+  outRows.push(['settings', 'targets', 'Daily Targets', nowIso, JSON.stringify(incomingTargets)]);
+
   if (sheet.getLastRow() >= 2) {
     sheet.getRange(2, 1, sheet.getLastRow() - 1, 5).clearContent();
   }
@@ -1277,7 +1677,7 @@ function handleSyncLibraryPost_(payload) {
 
 /* ==================== Full Multi-Day History Reader ==================== */
 
-function readMultiDayHistory_(ss, tz) {
+function readMultiDayHistory_(ss, tz, precomputedWeekScan) {
   const meals = [];
   const nutSheet = ss.getSheetByName(NUTRITION_SHEET_NAME);
   if (nutSheet && nutSheet.getLastRow() >= 2) {
@@ -1360,71 +1760,12 @@ function readMultiDayHistory_(ss, tz) {
     }
   }
 
-  const lifts = [];
-  const weights = [];
-  const sheets = ss.getSheets();
-  for (let s = 0; s < sheets.length; s++) {
-    const sh = sheets[s];
-    const tabName = sh.getName();
-    if (tabName.indexOf('Wk of ') !== 0) continue;
-
-    // Read lifting rows (9..totalRow-1)
-    const totalRow = findTotalRow_(sh);
-    const liftCount = totalRow - 9;
-    if (liftCount > 0) {
-      const liftRows = sh.getRange(9, 2, liftCount, 9).getValues();
-      for (let i = 0; i < liftRows.length; i++) {
-        const lr = liftRows[i];
-        const ex = String(lr[2] || '').trim();
-        if (!ex || ex === '—') continue;
-        const rawDate = lr[0];
-        const iso =
-          rawDate instanceof Date && !isNaN(rawDate.getTime())
-            ? Utilities.formatDate(rawDate, tz, 'yyyy-MM-dd')
-            : String(rawDate || '').trim();
-        if (!iso || iso.indexOf('20') !== 0) continue;
-        lifts.push({
-          tab: tabName,
-          row: 9 + i,
-          date: iso,
-          muscleGroup: String(lr[1] || 'Other').trim(),
-          exercise: ex,
-          sets: Math.max(1, Math.round(Number(lr[3]) || 1)),
-          reps: Math.max(1, Math.round(Number(lr[4]) || 1)),
-          weight: Number(lr[5]) || 0,
-          rir: String(lr[7] || '').trim(),
-          notes: String(lr[8] || '').trim(),
-        });
-      }
-    }
-
-    // Read weigh-in rows
-    const maxR = Math.min(sh.getLastRow(), 100);
-    if (maxR >= 61) {
-      const wtRows = sh.getRange(55, 2, maxR - 54, 4).getValues();
-      for (let w = 0; w < wtRows.length; w++) {
-        const rawDate = wtRows[w][0];
-        const wt = Number(wtRows[w][2]);
-        if (!wt || wt < 60 || wt > 500) continue;
-        const iso =
-          rawDate instanceof Date && !isNaN(rawDate.getTime())
-            ? Utilities.formatDate(rawDate, tz, 'yyyy-MM-dd')
-            : String(rawDate || '').trim();
-        if (!iso || iso.indexOf('20') !== 0) continue;
-        weights.push({
-          tab: tabName,
-          date: iso,
-          weight: Math.round(wt * 10) / 10,
-          notes: String(wtRows[w][3] || '').trim(),
-        });
-      }
-    }
-  }
+  const weekData = precomputedWeekScan || scanWorkbookWeeks_(ss, tz);
 
   return {
     meals: meals,
-    lifts: lifts,
-    weights: weights,
+    lifts: weekData.lifts,
+    weights: weekData.weights,
     steps: steps,
     activities: activities,
   };

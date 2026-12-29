@@ -4,8 +4,18 @@ import { registerSW } from 'virtual:pwa-register';
 import App from './App';
 import './index.css';
 
-// Register service worker for offline shell caching & automatic updates
-registerSW({ immediate: true });
+// Register service worker for offline shell caching & automatic OTA updates on launch/resume
+registerSW({
+  immediate: true,
+  onRegisteredSW(_swUrl, registration) {
+    if (!registration) return;
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        void registration.update().catch(() => {});
+      }
+    });
+  },
+});
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

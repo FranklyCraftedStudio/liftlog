@@ -29,6 +29,7 @@ import type {
   NutritionSource,
   SavedMeal,
 } from '../types';
+import { useModalBackHandler } from '../utils/backStack';
 import { triggerHaptic } from '../utils/feedback';
 import { NumberStepper } from './NumberStepper';
 
@@ -130,6 +131,8 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
   const [isBusy, setIsBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const wasEditingRef = useRef(false);
+
+  useModalBackHandler(open && !showScanner, onClose);
 
   useEffect(() => {
     if (open) {

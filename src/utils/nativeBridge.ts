@@ -10,19 +10,28 @@ export interface NativeStepsResult {
 }
 
 export interface WidgetSyncPayload {
+  date: string;
   caloriesLeft: number;
   caloriesGoal: number;
   caloriesFood: number;
   caloriesBurn: number;
+  workoutBurn: number;
   protein: number;
   proteinGoal: number;
   steps: number;
+  weightLb: number;
   weight: string;
 }
 
 interface LiftLogNativePluginInterface {
   getSteps(options?: { promptPermission?: boolean }): Promise<NativeStepsResult>;
   updateWidget(payload: WidgetSyncPayload): Promise<{ ok: boolean }>;
+  scheduleRestNotification(payload: {
+    endTimeMs: number;
+    soundEnabled: boolean;
+    hapticsEnabled: boolean;
+  }): Promise<{ ok: boolean }>;
+  cancelRestNotification(): Promise<{ ok: boolean }>;
   addListener(
     eventName: 'stepsUpdated',
     listenerFunc: (data: NativeStepsResult) => void
@@ -88,5 +97,31 @@ export async function syncAndroidHomeWidget(payload: WidgetSyncPayload): Promise
     await LiftLogNative.updateWidget(payload);
   } catch {
     // Ignore widget update failures outside Android
+  }
+}
+
+export async function scheduleNativeRestNotification(
+  endTimeMs: number,
+  soundEnabled: boolean,
+  hapticsEnabled: boolean
+): Promise<void> {
+  if (!isNativeAndroidApp()) return;
+  try {
+    await LiftLogNative.scheduleRestNotification({
+      endTimeMs,
+      soundEnabled,
+      hapticsEnabled,
+    });
+  } catch {
+    // Ignore notification scheduling failures outside Android
+  }
+}
+
+export async function cancelNativeRestNotification(): Promise<void> {
+  if (!isNativeAndroidApp()) return;
+  try {
+    await LiftLogNative.cancelRestNotification();
+  } catch {
+    // Ignore notification cancellation failures outside Android
   }
 }

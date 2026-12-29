@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { Camera, Search, X } from 'lucide-react';
+import { useModalBackHandler } from '../utils/backStack';
 import { triggerHaptic } from '../utils/feedback';
 
 interface BarcodeScannerModalProps {
@@ -30,6 +31,8 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [manualCode, setManualCode] = useState('');
   const detectedRef = useRef(false);
+
+  useModalBackHandler(open, onClose);
 
   useEffect(() => {
     if (!open) return;

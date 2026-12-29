@@ -169,10 +169,25 @@ public final class StepTracker {
             .putLong(KEY_LAST_RAW_EPOCH_MS, nowMs)
             .apply();
 
-        if (todaySteps > 0) {
-            SharedPreferences widgetPrefs =
-                context.getSharedPreferences(LiftLogWidgetProvider.WIDGET_PREFS, Context.MODE_PRIVATE);
-            widgetPrefs.edit().putInt("steps", todaySteps).apply();
+        SharedPreferences widgetPrefs =
+            context.getSharedPreferences(LiftLogWidgetProvider.WIDGET_PREFS, Context.MODE_PRIVATE);
+        String widgetDate = widgetPrefs.getString("date", "");
+        if (!widgetDate.isEmpty() && !today.equals(widgetDate)) {
+            widgetPrefs.edit()
+                .putString("date", today)
+                .putInt("caloriesFood", 0)
+                .putInt("protein", 0)
+                .putInt("workoutBurn", 0)
+                .putInt("steps", Math.max(0, todaySteps))
+                .apply();
+        } else if (todaySteps > 0) {
+            int existingSteps = widgetPrefs.getInt("steps", 0);
+            if (todaySteps > existingSteps) {
+                widgetPrefs.edit()
+                    .putString("date", today)
+                    .putInt("steps", todaySteps)
+                    .apply();
+            }
         }
 
         return new StepSnapshot(true, todaySteps, rawBootSteps, today, "hardware_pedometer");

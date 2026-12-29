@@ -23,10 +23,15 @@ public class LiftLogWidgetProvider extends AppWidgetProvider {
         }
 
         if (StepTracker.hasStepPermission(context) && StepTracker.hasStepSensor(context)) {
+            final PendingResult pendingResult = goAsync();
             final Context appContext = context.getApplicationContext();
             StepTracker.sampleOnce(appContext, 1500L, snapshot -> {
-                if (snapshot.available) {
-                    updateAllWidgets(appContext);
+                try {
+                    if (snapshot.available) {
+                        updateAllWidgets(appContext);
+                    }
+                } finally {
+                    pendingResult.finish();
                 }
             });
         }
@@ -51,15 +56,46 @@ public class LiftLogWidgetProvider extends AppWidgetProvider {
         SharedPreferences prefs = context.getSharedPreferences(WIDGET_PREFS, Context.MODE_PRIVATE);
         NumberFormat nf = NumberFormat.getIntegerInstance(Locale.US);
 
-        int calLeft = prefs.getInt("caloriesLeft", 2200);
+        String today = StepTracker.getTodayIso();
+        String savedDate = prefs.getString("date", "");
+        boolean rolledOver = !savedDate.isEmpty() && !today.equals(savedDate);
+
         int calGoal = prefs.getInt("caloriesGoal", 2200);
         int calFood = prefs.getInt("caloriesFood", 0);
         int calBurn = prefs.getInt("caloriesBurn", 0);
+        int workoutBurn = prefs.getInt("workoutBurn", 0);
         int protein = prefs.getInt("protein", 0);
         int proteinGoal = prefs.getInt("proteinGoal", 150);
         int steps = prefs.getInt("steps", 0);
+        float weightLb = prefs.getFloat("weightLb", 202.5f);
         String weight = prefs.getString("weight", "—");
         String updatedAt = prefs.getString("updatedAt", "Tap to sync");
+
+        if (rolledOver) {
+            calFood = 0;
+            protein = 0;
+            workoutBurn = 0;
+            steps = StepTracker.getCachedTodaySnapshot(context).steps;
+            updatedAt = "New day";
+            prefs.edit()
+                .putString("date", today)
+                .putInt("caloriesFood", 0)
+                .putInt("protein", 0)
+                .putInt("workoutBurn", 0)
+                .putInt("steps", steps)
+                .putString("updatedAt", updatedAt)
+                .apply();
+        }
+
+        int calLeft;
+        if (rolledOver || prefs.contains("workoutBurn")) {
+            float safeWeightLb = (weightLb > 60f && weightLb < 500f) ? weightLb : 200f;
+            int stepBurn = Math.round(Math.max(0, steps) * safeWeightLb * 0.00022f);
+            calBurn = stepBurn + Math.max(0, workoutBurn);
+            calLeft = calGoal + calBurn - calFood;
+        } else {
+            calLeft = prefs.getInt("caloriesLeft", calGoal + calBurn - calFood);
+        }
 
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_liftlog);
 

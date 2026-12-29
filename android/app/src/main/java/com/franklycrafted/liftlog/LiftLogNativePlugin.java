@@ -1,7 +1,11 @@
 package com.franklycrafted.liftlog;
 
 import android.Manifest;
+import android.app.AlarmManager;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
@@ -28,10 +32,19 @@ import java.util.Locale;
         @Permission(
             alias = "activity",
             strings = { Manifest.permission.ACTIVITY_RECOGNITION }
+        ),
+        @Permission(
+            alias = "notifications",
+            strings = { Manifest.permission.POST_NOTIFICATIONS }
         )
     }
 )
 public class LiftLogNativePlugin extends Plugin {
+
+    public static volatile boolean isAppForeground = false;
+
+    private static final int REST_ALARM_REQUEST_CODE = 4042;
+    private static final long REST_ALARM_WINDOW_MS = 1500L;
 
     private SensorManager sensorManager;
     private SensorEventListener liveStepListener;
@@ -41,6 +54,7 @@ public class LiftLogNativePlugin extends Plugin {
     @Override
     public void load() {
         super.load();
+        isAppForeground = true;
         StepTracker.scheduleMidnightRollover(getContext());
         startLiveStepListenerIfPermitted();
     }
@@ -48,18 +62,22 @@ public class LiftLogNativePlugin extends Plugin {
     @Override
     protected void handleOnResume() {
         super.handleOnResume();
+        isAppForeground = true;
+        clearRestNotification(getContext());
         StepTracker.scheduleMidnightRollover(getContext());
         startLiveStepListenerIfPermitted();
     }
 
     @Override
     protected void handleOnPause() {
+        isAppForeground = false;
         stopLiveStepListener();
         super.handleOnPause();
     }
 
     @Override
     protected void handleOnDestroy() {
+        isAppForeground = false;
         stopLiveStepListener();
         super.handleOnDestroy();
     }
@@ -100,6 +118,125 @@ public class LiftLogNativePlugin extends Plugin {
             res.put("permissionDenied", true);
             res.put("steps", 0);
             call.resolve(res);
+        }
+    }
+
+    @PluginMethod
+    public void scheduleRestNotification(PluginCall call) {
+        double endTimeDouble = call.getDouble("endTimeMs", 0.0);
+        long endTimeMs = Math.round(endTimeDouble);
+        boolean soundEnabled = call.getBoolean("soundEnabled", true);
+        boolean hapticsEnabled = call.getBoolean("hapticsEnabled", true);
+
+        if (endTimeMs <= System.currentTimeMillis()) {
+            JSObject res = new JSObject();
+            res.put("ok", true);
+            call.resolve(res);
+            return;
+        }
+
+        scheduleRestAlarm(getContext(), endTimeMs, soundEnabled, hapticsEnabled);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (getPermissionState("notifications") == PermissionState.PROMPT) {
+                requestPermissionForAlias("notifications", call, "notificationsPermsCallback");
+                return;
+            }
+        }
+
+        JSObject res = new JSObject();
+        res.put("ok", true);
+        call.resolve(res);
+    }
+
+    @PermissionCallback
+    private void notificationsPermsCallback(PluginCall call) {
+        JSObject res = new JSObject();
+        res.put("ok", true);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void cancelRestNotification(PluginCall call) {
+        Context context = getContext();
+        cancelRestAlarm(context);
+        clearRestNotification(context);
+        JSObject res = new JSObject();
+        res.put("ok", true);
+        call.resolve(res);
+    }
+
+    private void scheduleRestAlarm(
+        Context context,
+        long endTimeMs,
+        boolean soundEnabled,
+        boolean hapticsEnabled
+    ) {
+        try {
+            Context appContext = context.getApplicationContext();
+            cancelRestAlarm(appContext);
+            clearRestNotification(appContext);
+
+            AlarmManager alarmManager =
+                (AlarmManager) appContext.getSystemService(Context.ALARM_SERVICE);
+            if (alarmManager == null) {
+                return;
+            }
+
+            Intent intent = new Intent(appContext, RestTimerReceiver.class);
+            intent.setAction(RestTimerReceiver.ACTION_REST_TIMER_DONE);
+            intent.putExtra(RestTimerReceiver.EXTRA_SOUND_ENABLED, soundEnabled);
+            intent.putExtra(RestTimerReceiver.EXTRA_HAPTICS_ENABLED, hapticsEnabled);
+
+            PendingIntent pendingIntent = PendingIntent.getBroadcast(
+                appContext,
+                REST_ALARM_REQUEST_CODE,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+            );
+
+            alarmManager.setWindow(
+                AlarmManager.RTC_WAKEUP,
+                endTimeMs,
+                REST_ALARM_WINDOW_MS,
+                pendingIntent
+            );
+        } catch (Exception ignored) {
+            // Never crash app lifecycle on alarm errors
+        }
+    }
+
+    private void cancelRestAlarm(Context context) {
+        try {
+            Context appContext = context.getApplicationContext();
+            AlarmManager alarmManager =
+                (AlarmManager) appContext.getSystemService(Context.ALARM_SERVICE);
+            if (alarmManager == null) {
+                return;
+            }
+            Intent intent = new Intent(appContext, RestTimerReceiver.class);
+            intent.setAction(RestTimerReceiver.ACTION_REST_TIMER_DONE);
+            PendingIntent pendingIntent = PendingIntent.getBroadcast(
+                appContext,
+                REST_ALARM_REQUEST_CODE,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+            );
+            alarmManager.cancel(pendingIntent);
+        } catch (Exception ignored) {
+            // No-op
+        }
+    }
+
+    private void clearRestNotification(Context context) {
+        try {
+            NotificationManager manager =
+                (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager != null) {
+                manager.cancel(RestTimerReceiver.NOTIFICATION_ID);
+            }
+        } catch (Exception ignored) {
+            // No-op
         }
     }
 
@@ -196,15 +333,20 @@ public class LiftLogNativePlugin extends Plugin {
         );
 
         String timeNow = new SimpleDateFormat("h:mm a", Locale.US).format(new Date());
+        String date = call.getString("date", StepTracker.getTodayIso());
+        float weightLb = call.getFloat("weightLb", 202.5f);
 
         prefs.edit()
+            .putString("date", date)
             .putInt("caloriesLeft", call.getInt("caloriesLeft", 2200))
             .putInt("caloriesGoal", call.getInt("caloriesGoal", 2200))
             .putInt("caloriesFood", call.getInt("caloriesFood", 0))
             .putInt("caloriesBurn", call.getInt("caloriesBurn", 0))
+            .putInt("workoutBurn", call.getInt("workoutBurn", 0))
             .putInt("protein", call.getInt("protein", 0))
             .putInt("proteinGoal", call.getInt("proteinGoal", 150))
             .putInt("steps", call.getInt("steps", 0))
+            .putFloat("weightLb", weightLb)
             .putString("weight", call.getString("weight", "—"))
             .putString("updatedAt", timeNow)
             .apply();

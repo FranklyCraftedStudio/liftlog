@@ -129,6 +129,7 @@ export interface WeeklyStatsData {
 }
 
 export interface LogSetPayload {
+  entryId?: string;
   queueId: string;
   date: string;
   muscleGroup: string;
@@ -138,8 +139,7 @@ export interface LogSetPayload {
   weight: number;
   rir: string;
   notes: string;
-  avgHr?: number;
-  peakHr?: number;
+  isRetry?: boolean;
 }
 
 export interface LogSetResponse {
@@ -319,10 +319,39 @@ export interface ActivityDeletePayload {
   caloriesBurned: number;
 }
 
+export interface SetUpdatePayload {
+  type: 'update_set';
+  entryId: string;
+  tab?: string;
+  row?: number;
+  previousDate: string;
+  previousExercise: string;
+  previousSets?: number;
+  previousReps?: number;
+  previousWeight?: number;
+  set: LogSetPayload;
+}
+
+export interface SetDeletePayload {
+  type: 'delete_set';
+  entryId: string;
+  tab?: string;
+  row?: number;
+  date: string;
+  exercise: string;
+  sets: number;
+  reps: number;
+  weight: number;
+}
+
 export interface SyncLibraryPayload {
   type: 'sync_library';
   savedMeals: SavedMeal[];
   customBarcodes: Record<string, BarcodeProduct>;
+  targets?: {
+    calorieTarget: number;
+    proteinTarget: number;
+  };
 }
 
 export type MiscSyncPayload =
@@ -332,6 +361,8 @@ export type MiscSyncPayload =
   | NutritionUpdatePayload
   | NutritionDeletePayload
   | ActivityDeletePayload
+  | SetUpdatePayload
+  | SetDeletePayload
   | SyncLibraryPayload;
 
 export interface OfflineMiscEntry {
@@ -342,13 +373,20 @@ export interface OfflineMiscEntry {
 }
 
 export interface LiftLogBackupData {
-  version: 1;
+  version: 1 | 2;
   exportedAt: string;
   savedMeals: SavedMeal[];
   customBarcodes: Record<string, BarcodeProduct>;
   calorieTarget?: number;
   proteinTarget?: number;
   defaultRestSeconds?: number;
+  soundEnabled?: boolean;
+  hapticsEnabled?: boolean;
+  nutritionLog?: NutritionLogEntry[];
+  sessionLog?: SessionLogEntry[];
+  weightLog?: WeightLogEntry[];
+  stepsByDate?: Record<string, StepsLogEntry>;
+  activityBurnLog?: ActivityBurnEntry[];
 }
 
 export interface BarcodeProduct {

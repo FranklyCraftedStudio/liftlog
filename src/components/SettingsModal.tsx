@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { DEFAULT_API_URL, REST_PRESETS } from '../config';
 import type { AppSettings } from '../types';
+import { useModalBackHandler } from '../utils/backStack';
 import { playRestCompleteCue, triggerHaptic, unlockAudio } from '../utils/feedback';
 
 interface SettingsModalProps {
@@ -57,6 +58,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [defaultRestSeconds, setDefaultRestSeconds] = useState(settings.defaultRestSeconds);
   const [soundEnabled, setSoundEnabled] = useState(settings.soundEnabled);
   const [hapticsEnabled, setHapticsEnabled] = useState(settings.hapticsEnabled);
+
+  useModalBackHandler(open, onClose);
 
   useEffect(() => {
     if (open) {
@@ -397,11 +400,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </button>
           </div>
 
-          {/* Saved Meals & Custom Barcodes Backup / Restore */}
+          {/* Full App Backup & Restore */}
           <div className="space-y-2.5 rounded-xl border border-zinc-800/90 bg-zinc-950/70 p-3.5">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                Quick Meals &amp; Barcode Memory
+                Full App Backup &amp; Restore
               </span>
               <span className="text-[11px] font-bold tabular-nums text-emerald-300">
                 {savedMealsCount} meals · {customBarcodesCount} codes
@@ -409,8 +412,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
             <p className="text-xs leading-relaxed text-zinc-500">
               {isMock
-                ? 'Export a JSON backup to transfer your Quick Meals and custom barcodes across devices.'
-                : 'Auto-synced with Google Sheets (Saved_Library tab) — or export/import a local JSON backup anytime.'}
+                ? 'Export a full JSON backup of all workouts, meals, weight, steps, burns, Quick Meals, and custom barcodes.'
+                : 'Cloud-synced with Google Sheets — or export/import a full JSON backup of all logs, Quick Meals, and custom barcodes anytime.'}
             </p>
             <input
               ref={importInputRef}

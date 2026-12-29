@@ -55,6 +55,8 @@ interface NutritionViewProps {
   onSelectDate: (iso: string) => void;
   onOpenAddMeal: (mode: AddMealInitialMode) => void;
   onEditEntry: (entry: NutritionLogEntry) => void;
+  onEditLift?: (entry: SessionLogEntry) => void;
+  onDeleteLift?: (localId: string) => void;
   onOpenMovement: (section: 'steps' | 'workout') => void;
   onLogWeight: (weight: number, notes: string) => void;
   onRetryOffline: () => void;
@@ -137,6 +139,8 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
   onSelectDate,
   onOpenAddMeal,
   onEditEntry,
+  onEditLift,
+  onDeleteLift,
   onOpenMovement,
   onLogWeight,
   onRetryOffline,
@@ -948,9 +952,31 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
                     {w.payload.exercise}
                   </p>
                 </div>
-                <span className="shrink-0 rounded-lg bg-zinc-900 px-2.5 py-1 text-xs font-extrabold tabular-nums text-zinc-200">
-                  {w.payload.sets}×{w.payload.reps} @ {w.payload.weight} lb
-                </span>
+                <div className="flex shrink-0 items-center gap-1">
+                  <span className="rounded-lg bg-zinc-900 px-2.5 py-1 text-xs font-extrabold tabular-nums text-zinc-200">
+                    {w.payload.sets}×{w.payload.reps} @ {w.payload.weight} lb
+                  </span>
+                  {onEditLift && (
+                    <button
+                      type="button"
+                      onClick={() => onEditLift(w)}
+                      aria-label={`Edit ${w.payload.exercise}`}
+                      className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-800 hover:text-sky-300"
+                    >
+                      <PenLine className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                  {onDeleteLift && (
+                    <button
+                      type="button"
+                      onClick={() => onDeleteLift(w.localId)}
+                      aria-label={`Delete ${w.payload.exercise}`}
+                      className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-800 hover:text-rose-400"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
           </div>

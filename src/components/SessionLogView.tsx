@@ -7,7 +7,7 @@ import {
   Dumbbell,
   Flame,
   Footprints,
-  Heart,
+  PenLine,
   Scale,
   Trash2,
   Utensils,
@@ -32,6 +32,8 @@ interface SessionLogViewProps {
   onRetryOffline: () => void;
   onClearSession: () => void;
   onOpenDay: (dateIso: string) => void;
+  onEditLift?: (entry: SessionLogEntry) => void;
+  onDeleteLift?: (localId: string) => void;
 }
 
 type LogSubTab = 'allDays' | 'session';
@@ -78,6 +80,8 @@ export const SessionLogView: React.FC<SessionLogViewProps> = ({
   onRetryOffline,
   onClearSession,
   onOpenDay,
+  onEditLift,
+  onDeleteLift,
 }) => {
   const [subTab, setSubTab] = useState<LogSubTab>('allDays');
   const [filter, setFilter] = useState<DayCategoryFilter>('all');
@@ -354,9 +358,31 @@ export const SessionLogView: React.FC<SessionLogViewProps> = ({
                               {l.payload.exercise}
                             </p>
                           </div>
-                          <span className="shrink-0 rounded-lg bg-zinc-900 px-2.5 py-1 text-xs font-extrabold tabular-nums text-zinc-200">
-                            {l.payload.sets}×{l.payload.reps} @ {l.payload.weight} lb
-                          </span>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <span className="rounded-lg bg-zinc-900 px-2.5 py-1 text-xs font-extrabold tabular-nums text-zinc-200">
+                              {l.payload.sets}×{l.payload.reps} @ {l.payload.weight} lb
+                            </span>
+                            {onEditLift && (
+                              <button
+                                type="button"
+                                onClick={() => onEditLift(l)}
+                                aria-label={`Edit ${l.payload.exercise}`}
+                                className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-800 hover:text-sky-300"
+                              >
+                                <PenLine className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                            {onDeleteLift && (
+                              <button
+                                type="button"
+                                onClick={() => onDeleteLift(l.localId)}
+                                aria-label={`Delete ${l.payload.exercise}`}
+                                className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-800 hover:text-rose-400"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -488,11 +514,35 @@ export const SessionLogView: React.FC<SessionLogViewProps> = ({
                         </h3>
                       </div>
 
-                      <div className="flex shrink-0 items-center gap-1.5 rounded-full border border-zinc-800 bg-zinc-950 px-2.5 py-1">
-                        <span className={`h-2 w-2 rounded-full ${dotClass}`} />
-                        <span className={`text-[11px] font-semibold ${statusTextColor}`}>
-                          {statusText}
-                        </span>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <div className="flex items-center gap-1.5 rounded-full border border-zinc-800 bg-zinc-950 px-2.5 py-1">
+                          <span className={`h-2 w-2 rounded-full ${dotClass}`} />
+                          <span className={`text-[11px] font-semibold ${statusTextColor}`}>
+                            {statusText}
+                          </span>
+                        </div>
+                        {onEditLift && (
+                          <button
+                            type="button"
+                            onClick={() => onEditLift(entry)}
+                            aria-label={`Edit ${entry.payload.exercise}`}
+                            title="Edit set"
+                            className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-800 hover:text-sky-300"
+                          >
+                            <PenLine className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                        {onDeleteLift && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteLift(entry.localId)}
+                            aria-label={`Delete ${entry.payload.exercise}`}
+                            title="Delete set"
+                            className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-800 hover:text-rose-400"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
 
@@ -506,16 +556,6 @@ export const SessionLogView: React.FC<SessionLogViewProps> = ({
                       {entry.payload.rir && (
                         <span className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-xs font-bold text-emerald-300">
                           RIR {entry.payload.rir}
-                        </span>
-                      )}
-                      {(entry.payload.avgHr !== undefined ||
-                        entry.payload.peakHr !== undefined) && (
-                        <span className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-xs font-bold tabular-nums text-rose-300">
-                          <Heart className="h-3 w-3 fill-rose-500 text-rose-400" />
-                          <span>
-                            Avg {entry.payload.avgHr ?? '—'} · Peak{' '}
-                            {entry.payload.peakHr ?? '—'}
-                          </span>
                         </span>
                       )}
                     </div>

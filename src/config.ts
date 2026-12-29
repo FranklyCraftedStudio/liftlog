@@ -1,4 +1,4 @@
-import type { AppSettings, QueueItem, WeeklyStatsData } from './types';
+import type { AppSettings } from './types';
 
 export const DEFAULT_API_URL = '';
 
@@ -56,6 +56,7 @@ export const STORAGE_KEYS = {
   customBarcodes: 'liftlog_custom_barcodes_v1',
   offlineMisc: 'liftlog_offline_misc_v1',
   deletedActivities: 'liftlog_deleted_activities_v1',
+  deletedLifts: 'liftlog_deleted_lifts_v1',
   weightLog: 'liftlog_weight_log_v1',
   stepsLog: 'liftlog_steps_log_v1',
   activityBurnLog: 'liftlog_activity_burn_v1',
@@ -132,146 +133,6 @@ export function formatHeaderDate(date = new Date()): string {
     month: 'short',
     day: 'numeric',
   });
-}
-
-export function createMockQueue(): QueueItem[] {
-  const today = getTodayISO();
-  return [
-    {
-      row: 2,
-      id: 'Q-001',
-      date: today,
-      muscleGroup: 'Biceps',
-      exercise: 'Face-Away Bayesian Curl (Dual Cable — Work Gym)',
-      sets: 3,
-      reps: 10,
-      weight: 17.5,
-      notes: 'Sample test set (per stack)',
-    },
-    {
-      row: 3,
-      id: 'Q-002',
-      date: today,
-      muscleGroup: 'Back',
-      exercise: 'Lat Pulldown (Work Gym)',
-      sets: 3,
-      reps: 10,
-      weight: 115,
-      notes: 'Full stretch at top, pause at chest',
-    },
-  ];
-}
-
-export function createMockStats(): WeeklyStatsData {
-  const days: WeeklyStatsData['dailyNutrition'] = [];
-  const sampleCals = [2050, 2180, 1940, 2260, 2110, 2320, 1980];
-  const samplePro = [154, 162, 146, 158, 151, 165, 149];
-  const now = new Date();
-  for (let i = 6; i >= 0; i--) {
-    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
-    const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
-      d.getDate()
-    ).padStart(2, '0')}`;
-    const idx = 6 - i;
-    days.push({
-      date: iso,
-      calories: sampleCals[idx],
-      protein: samplePro[idx],
-      carbs: Math.round((sampleCals[idx] * 0.4) / 4),
-      fat: Math.round((sampleCals[idx] * 0.28) / 9),
-      meals: 4,
-    });
-  }
-
-  return {
-    generatedAt: new Date().toISOString(),
-    currentWeekTab: 'Wk of Dec 27',
-    totals: {
-      exercisesLogged: 99,
-      liftingDays: 14,
-      cardioSessions: 13,
-      currentRetaDose: '3.00 mg',
-      proteinTarget: 150,
-    },
-    weeks: [
-      {
-        week: 'Wk of Nov 29',
-        retaDose: '1.50 mg',
-        avgWeight: '—',
-        liftingDays: 2,
-        totalSets: 28,
-        totalVolume: 7680,
-        runningSessions: 5,
-        totalMiles: 5.31,
-      },
-      {
-        week: 'Wk of Dec 6',
-        retaDose: '2.50 mg',
-        avgWeight: '204.7',
-        liftingDays: 3,
-        totalSets: 51,
-        totalVolume: 15840,
-        runningSessions: 4,
-        totalMiles: 6.5,
-      },
-      {
-        week: 'Wk of Dec 13',
-        retaDose: '3.00 mg',
-        avgWeight: '203.8',
-        liftingDays: 4,
-        totalSets: 68,
-        totalVolume: 58400,
-        runningSessions: 3,
-        totalMiles: 4.93,
-      },
-      {
-        week: 'Wk of Dec 20',
-        retaDose: '3.00 mg',
-        avgWeight: '202.9',
-        liftingDays: 3,
-        totalSets: 82,
-        totalVolume: 68552,
-        runningSessions: 1,
-        totalMiles: 4.7,
-      },
-      {
-        week: 'Wk of Dec 27',
-        retaDose: 'Pending',
-        avgWeight: '—',
-        liftingDays: 2,
-        totalSets: 39,
-        totalVolume: 37605,
-        runningSessions: 0,
-        totalMiles: 0,
-      },
-    ],
-    prs: [
-      {
-        exercise: 'Leg Press (Work Gym)',
-        muscleGroup: 'Quads',
-        bestWeight: '180 lb',
-        setsReps: '4 x 12',
-        dateAchieved: '2026-12-18',
-      },
-      {
-        exercise: 'Pec Fly (Work Gym Machine)',
-        muscleGroup: 'Chest',
-        bestWeight: '120 lb',
-        setsReps: '3 x 12',
-        dateAchieved: '2026-12-28',
-      },
-      {
-        exercise: 'Lat Pulldown (Work Gym)',
-        muscleGroup: 'Back',
-        bestWeight: '115 lb',
-        setsReps: '3 x 10',
-        dateAchieved: '2026-12-28',
-      },
-    ],
-    dailyNutrition: days,
-    latestWeight: { date: getTodayISO(), weight: 202.9 },
-    todaySteps: { date: getTodayISO(), steps: 6420, caloriesBurned: 287 },
-  };
 }
 
 export function inferMuscleGroup(exerciseName: string): string {

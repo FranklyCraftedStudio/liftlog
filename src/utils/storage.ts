@@ -25,11 +25,61 @@ function readJSON<T>(key: string, fallback: T): T {
   }
 }
 
-function writeJSON<T>(key: string, value: T): void {
+function pruneOldSyncedEntries(): void {
+  const cutoff = new Date();
+  cutoff.setDate(cutoff.getDate() - 180);
+  const cutoffIso = `${cutoff.getFullYear()}-${String(cutoff.getMonth() + 1).padStart(
+    2,
+    '0'
+  )}-${String(cutoff.getDate()).padStart(2, '0')}`;
+
   try {
-    localStorage.setItem(key, JSON.stringify(value));
+    const rawMeals = localStorage.getItem(STORAGE_KEYS.nutritionLog);
+    if (rawMeals) {
+      const parsed = JSON.parse(rawMeals) as NutritionLogEntry[];
+      if (Array.isArray(parsed)) {
+        const kept = parsed.filter(
+          (e) => e.status !== 'synced' || (e.payload?.date ?? '') >= cutoffIso
+        );
+        if (kept.length < parsed.length) {
+          localStorage.setItem(STORAGE_KEYS.nutritionLog, JSON.stringify(kept));
+        }
+      }
+    }
   } catch {
-    // Ignore quota / private mode errors
+    // Ignore pruning failures
+  }
+
+  try {
+    const rawLifts = localStorage.getItem(STORAGE_KEYS.sessionLog);
+    if (rawLifts) {
+      const parsed = JSON.parse(rawLifts) as SessionLogEntry[];
+      if (Array.isArray(parsed)) {
+        const kept = parsed.filter(
+          (e) => e.status !== 'synced' || (e.payload?.date ?? '') >= cutoffIso
+        );
+        if (kept.length < parsed.length) {
+          localStorage.setItem(STORAGE_KEYS.sessionLog, JSON.stringify(kept));
+        }
+      }
+    }
+  } catch {
+    // Ignore pruning failures
+  }
+}
+
+function writeJSON<T>(key: string, value: T): void {
+  const serialized = JSON.stringify(value);
+  try {
+    localStorage.setItem(key, serialized);
+  } catch {
+    // Attempt to free space by pruning synced entries older than 180 days, then retry once
+    try {
+      pruneOldSyncedEntries();
+      localStorage.setItem(key, serialized);
+    } catch {
+      // Ignore quota / private mode errors
+    }
   }
 }
 
@@ -153,6 +203,14 @@ export function loadDeletedActivityKeys(): string[] {
 
 export function saveDeletedActivityKeys(keys: string[]): void {
   writeJSON(STORAGE_KEYS.deletedActivities, keys.slice(-200));
+}
+
+export function loadDeletedLiftKeys(): string[] {
+  return readJSON<string[]>(STORAGE_KEYS.deletedLifts, []);
+}
+
+export function saveDeletedLiftKeys(keys: string[]): void {
+  writeJSON(STORAGE_KEYS.deletedLifts, keys.slice(-200));
 }
 
 export function loadCachedStats(): WeeklyStatsData | null {

@@ -10,6 +10,8 @@ import type {
   NutritionUpdatePayload,
   QueueApiResponse,
   QueueItem,
+  SetDeletePayload,
+  SetUpdatePayload,
   StepsLogPayload,
   SyncLibraryPayload,
   WeightLogPayload,
@@ -191,6 +193,20 @@ export function postActivityDelete(
   return postAppsScriptJson(apiUrl, payload, 'deleting workout burn');
 }
 
+export function postSetUpdate(
+  apiUrl: string,
+  payload: SetUpdatePayload
+): Promise<LogSetResponse> {
+  return postAppsScriptJson(apiUrl, payload, 'updating workout set');
+}
+
+export function postSetDelete(
+  apiUrl: string,
+  payload: SetDeletePayload
+): Promise<LogSetResponse> {
+  return postAppsScriptJson(apiUrl, payload, 'deleting workout set');
+}
+
 export function postSyncLibrary(
   apiUrl: string,
   payload: SyncLibraryPayload
@@ -215,6 +231,10 @@ export function postMiscSyncPayload(
       return postNutritionDelete(apiUrl, payload);
     case 'delete_activity':
       return postActivityDelete(apiUrl, payload);
+    case 'update_set':
+      return postSetUpdate(apiUrl, payload);
+    case 'delete_set':
+      return postSetDelete(apiUrl, payload);
     case 'sync_library':
       return postSyncLibrary(apiUrl, payload);
   }
