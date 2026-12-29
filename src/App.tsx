@@ -12,7 +12,17 @@ import { SessionLogView } from './components/SessionLogView';
 import { SettingsModal } from './components/SettingsModal';
 import { StatsView } from './components/StatsView';
 import { Toast } from './components/Toast';
-import { calculateStepCalories, getTodayISO } from './config';
+import {
+  DEFAULT_CALORIE_TARGET,
+  DEFAULT_PROTEIN_TARGET,
+  calculateStepCalories,
+  getTodayISO,
+} from './config';
+import {
+  buildBestWeightByExercise,
+  formatWeightDelta,
+  normalizeExerciseKey,
+} from './utils/pr';
 import { computeStreak } from './utils/streak';
 import {
   fetchQueueAndExercises,
@@ -83,6 +93,7 @@ import {
   loadDeletedActivityKeys,
   loadDeletedLiftKeys,
   loadLastSyncAt,
+  loadLibrarySynced,
   loadNutritionLog,
   loadOfflineMisc,
   loadOfflineNutrition,
@@ -101,6 +112,7 @@ import {
   saveDeletedActivityKeys,
   saveDeletedLiftKeys,
   saveLastSyncAt,
+  saveLibrarySynced,
   saveNutritionLog,
   saveOfflineMisc,
   saveOfflineNutrition,
@@ -662,6 +674,8 @@ export function App() {
                   : e
               )
             );
+          } else if (p.type === 'sync_library') {
+            saveLibrarySynced(true);
           }
         } catch (err) {
           if (!isLegacyUnsupportedEndpointError(err)) {
@@ -695,9 +709,53 @@ export function App() {
     [settings.apiUrl, showToast]
   );
 
+  const pushLibraryToCloud = useCallback(
+    (
+      nextMeals: SavedMeal[],
+      nextBarcodes: Record<string, BarcodeProduct>,
+      targetsOverride?: { calorieTarget: number; proteinTarget: number },
+      apiUrlOverride?: string
+    ) => {
+      const trimmed = (apiUrlOverride ?? settings.apiUrl).trim();
+      if (!trimmed) return;
+      const syncPayload = {
+        type: 'sync_library' as const,
+        savedMeals: nextMeals,
+        customBarcodes: nextBarcodes,
+        targets: targetsOverride ?? {
+          calorieTarget: settings.calorieTarget,
+          proteinTarget: settings.proteinTarget,
+        },
+      };
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        enqueueMiscSync(syncPayload);
+        return;
+      }
+      void postSyncLibrary(trimmed, syncPayload)
+        .then(() => {
+          saveLibrarySynced(true);
+        })
+        .catch((err) => {
+          if (!isLegacyUnsupportedEndpointError(err)) {
+            enqueueMiscSync(syncPayload);
+          }
+        });
+    },
+    [
+      enqueueMiscSync,
+      settings.apiUrl,
+      settings.calorieTarget,
+      settings.proteinTarget,
+    ]
+  );
+
   // Fetch queue + exercise list from Apps Script or Mock Mode
   const syncQueue = useCallback(
-    async (overrideUrl?: string, announce = false) => {
+    async (
+      overrideUrl?: string,
+      announce = false,
+      options?: { mergeLocalLibrary?: boolean; skipTargetsRestore?: boolean }
+    ) => {
       const targetUrl = overrideUrl !== undefined ? overrideUrl : settings.apiUrl;
       setIsSyncing(true);
       try {
@@ -711,6 +769,7 @@ export function App() {
           setWeeklyStats(null);
           clearCachedStats();
           saveCachedQueue([]);
+          saveLibrarySynced(false);
         } else {
           setSheetSchemaVersion(data.schemaVersion ?? 1);
           if (data.stats) {
@@ -977,20 +1036,128 @@ export function App() {
             });
           }
         }
-        if (data.savedMeals && data.savedMeals.length > 0) {
-          setSavedMeals((prev) => {
-            const byName = new Set(prev.map((m) => m.name.trim().toLowerCase()));
-            const additions = data.savedMeals!.filter(
-              (rm) => rm?.name && !byName.has(rm.name.trim().toLowerCase())
-            );
-            return additions.length > 0 ? [...prev, ...additions] : prev;
-          });
-        }
-        if (data.customBarcodes && Object.keys(data.customBarcodes).length > 0) {
-          setCustomBarcodes((prev) => ({
-            ...data.customBarcodes!,
-            ...prev,
-          }));
+        if (targetUrl.trim() && (data.schemaVersion ?? 1) >= 2) {
+          const hasPendingLibrarySync = loadOfflineMisc().some(
+            (m) => m.payload.type === 'sync_library'
+          );
+          const remoteMeals = Array.isArray(data.savedMeals) ? data.savedMeals : [];
+          const remoteBarcodes =
+            data.customBarcodes && typeof data.customBarcodes === 'object'
+              ? data.customBarcodes
+              : {};
+          const remoteHasData =
+            remoteMeals.length > 0 ||
+            Object.keys(remoteBarcodes).length > 0 ||
+            (data.targets !== undefined &&
+              (data.targets.calorieTarget !== DEFAULT_CALORIE_TARGET ||
+                data.targets.proteinTarget !== DEFAULT_PROTEIN_TARGET));
+
+          if (remoteHasData) {
+            saveLibrarySynced(true);
+          }
+
+          if (!hasPendingLibrarySync) {
+            if (options?.mergeLocalLibrary) {
+              const prevMeals = loadSavedMeals();
+              const prevBarcodes = loadCustomBarcodes();
+              const seenNames = new Set(
+                remoteMeals.map((m) => m.name.trim().toLowerCase())
+              );
+              const localOnlyMeals = prevMeals.filter(
+                (m) => m?.name && !seenNames.has(m.name.trim().toLowerCase())
+              );
+              const mergedMeals = [...remoteMeals, ...localOnlyMeals];
+              const mergedBarcodes = { ...remoteBarcodes, ...prevBarcodes };
+
+              setSavedMeals(mergedMeals);
+              setCustomBarcodes(mergedBarcodes);
+
+              if (!options.skipTargetsRestore && data.targets) {
+                setSettings((prev) => {
+                  if (
+                    prev.calorieTarget === data.targets!.calorieTarget &&
+                    prev.proteinTarget === data.targets!.proteinTarget
+                  ) {
+                    return prev;
+                  }
+                  const updated = {
+                    ...prev,
+                    calorieTarget: data.targets!.calorieTarget,
+                    proteinTarget: data.targets!.proteinTarget,
+                  };
+                  saveSettings(updated);
+                  return updated;
+                });
+              }
+
+              const latestLocalSettings = loadSettings();
+              const effectiveTargets = options.skipTargetsRestore
+                ? {
+                    calorieTarget: latestLocalSettings.calorieTarget,
+                    proteinTarget: latestLocalSettings.proteinTarget,
+                  }
+                : (data.targets ?? {
+                    calorieTarget: latestLocalSettings.calorieTarget,
+                    proteinTarget: latestLocalSettings.proteinTarget,
+                  });
+
+              const localAddedItems =
+                localOnlyMeals.length > 0 ||
+                Object.keys(mergedBarcodes).length > Object.keys(remoteBarcodes).length;
+
+              if (localAddedItems || options.skipTargetsRestore) {
+                pushLibraryToCloud(
+                  mergedMeals,
+                  mergedBarcodes,
+                  effectiveTargets,
+                  targetUrl.trim()
+                );
+              }
+            } else {
+              const alreadySynced = loadLibrarySynced();
+              if (alreadySynced || remoteHasData) {
+                setSavedMeals(remoteMeals);
+                setCustomBarcodes(remoteBarcodes);
+                if (data.targets) {
+                  setSettings((prev) => {
+                    if (
+                      prev.calorieTarget === data.targets!.calorieTarget &&
+                      prev.proteinTarget === data.targets!.proteinTarget
+                    ) {
+                      return prev;
+                    }
+                    const updated = {
+                      ...prev,
+                      calorieTarget: data.targets!.calorieTarget,
+                      proteinTarget: data.targets!.proteinTarget,
+                    };
+                    saveSettings(updated);
+                    return updated;
+                  });
+                }
+              } else {
+                const prevMeals = loadSavedMeals();
+                const prevBarcodes = loadCustomBarcodes();
+                const curSettings = loadSettings();
+                const localHasCustomData =
+                  prevMeals.length > 0 ||
+                  Object.keys(prevBarcodes).length > 0 ||
+                  curSettings.calorieTarget !== DEFAULT_CALORIE_TARGET ||
+                  curSettings.proteinTarget !== DEFAULT_PROTEIN_TARGET;
+                if (localHasCustomData) {
+                  pushLibraryToCloud(
+                    prevMeals,
+                    prevBarcodes,
+                    {
+                      calorieTarget: curSettings.calorieTarget,
+                      proteinTarget: curSettings.proteinTarget,
+                    },
+                    targetUrl.trim()
+                  );
+                }
+              }
+            }
+          }
         }
         const nowIso = new Date().toISOString();
         setLastSyncAt(nowIso);
@@ -1023,7 +1190,7 @@ export function App() {
         setIsSyncing(false);
       }
     },
-    [settings.apiUrl, showToast]
+    [pushLibraryToCloud, settings.apiUrl, showToast]
   );
 
   // Initial load: flush pending offline writes first (if online), then fetch queue & Sheet state
@@ -1064,11 +1231,28 @@ export function App() {
     };
   }, [retryOfflineQueue]);
 
+  const bestWeightByExercise = useMemo(
+    () => buildBestWeightByExercise(sessionLog, weeklyStats?.prs),
+    [sessionLog, weeklyStats?.prs]
+  );
+
   // Core Log Set handler (works for both Queue cards and Add Exercise sheet)
   const handleLogSet = useCallback(
     (rawPayload: LogSetPayload, removeQueueId?: string) => {
       unlockAudio();
       playLogConfirmCue(settings.soundEnabled, settings.hapticsEnabled);
+
+      const prevBest =
+        bestWeightByExercise.get(normalizeExerciseKey(rawPayload.exercise)) ?? 0;
+      const isNewPr = prevBest > 0 && rawPayload.weight > prevBest;
+      if (isNewPr) {
+        triggerHaptic([40, 60, 90], settings.hapticsEnabled);
+      }
+      const prLabel = isNewPr
+        ? `🏆 New PR! ${rawPayload.exercise} ${rawPayload.weight} lb (${formatWeightDelta(
+            rawPayload.weight - prevBest
+          )})`
+        : null;
 
       const localId = makeLocalId();
       const payload: LogSetPayload = {
@@ -1081,8 +1265,10 @@ export function App() {
         setQueue((prev) => prev.filter((item) => item.id !== removeQueueId));
       }
 
-      // 2. Start Rest Timer immediately
-      startRestTimer(settings.defaultRestSeconds);
+      // 2. Start Rest Timer immediately (only when logging a live set for today)
+      if (payload.date === getTodayISO()) {
+        startRestTimer(settings.defaultRestSeconds);
+      }
 
       // 3. Optimistically record in Session Log
       const mock = settings.apiUrl.trim() === '';
@@ -1097,7 +1283,7 @@ export function App() {
 
       // 4. Mock Mode fast path
       if (mock) {
-        showToast('Logged locally', 'success');
+        showToast(prLabel ?? 'Logged locally', 'success');
         return;
       }
 
@@ -1109,12 +1295,15 @@ export function App() {
           payload,
         };
         setOfflineQueue((prev) => [...prev, offlineEntry]);
-        showToast('Offline — saved locally to retry', 'warning');
+        showToast(
+          prLabel ? `${prLabel} · saved offline` : 'Offline — saved locally to retry',
+          'warning'
+        );
         return;
       }
 
       // 6. Live Google Apps Script POST
-      showToast(`Logging ${payload.exercise}...`, 'info');
+      showToast(prLabel ?? `Logging ${payload.exercise}...`, isNewPr ? 'success' : 'info');
       void postLoggedSet(settings.apiUrl, payload)
         .then((res) => {
           setSessionLog((prev) =>
@@ -1131,7 +1320,7 @@ export function App() {
             )
           );
           showToast(
-            res.tab ? `Logged to ${res.tab}` : 'Logged to Google Sheets',
+            prLabel ?? (res.tab ? `Logged to ${res.tab}` : 'Logged to Google Sheets'),
             'success'
           );
         })
@@ -1151,7 +1340,7 @@ export function App() {
           showToast('Sync failed — saved offline to retry', 'warning');
         });
     },
-    [settings, showToast, startRestTimer]
+    [bestWeightByExercise, settings, showToast, startRestTimer]
   );
 
   // Promote any "Local" (status === 'mock') logs into pending sync queues when a Sheet URL is connected
@@ -1360,42 +1549,6 @@ export function App() {
     ]
   );
 
-  const pushLibraryToCloud = useCallback(
-    (
-      nextMeals: SavedMeal[],
-      nextBarcodes: Record<string, BarcodeProduct>,
-      targetsOverride?: { calorieTarget: number; proteinTarget: number },
-      apiUrlOverride?: string
-    ) => {
-      const trimmed = (apiUrlOverride ?? settings.apiUrl).trim();
-      if (!trimmed) return;
-      const syncPayload = {
-        type: 'sync_library' as const,
-        savedMeals: nextMeals,
-        customBarcodes: nextBarcodes,
-        targets: targetsOverride ?? {
-          calorieTarget: settings.calorieTarget,
-          proteinTarget: settings.proteinTarget,
-        },
-      };
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        enqueueMiscSync(syncPayload);
-        return;
-      }
-      void postSyncLibrary(trimmed, syncPayload).catch((err) => {
-        if (!isLegacyUnsupportedEndpointError(err)) {
-          enqueueMiscSync(syncPayload);
-        }
-      });
-    },
-    [
-      enqueueMiscSync,
-      settings.apiUrl,
-      settings.calorieTarget,
-      settings.proteinTarget,
-    ]
-  );
-
   const handleSaveSettings = useCallback(
     (next: AppSettings) => {
       const trimmedNext = next.apiUrl.trim();
@@ -1411,18 +1564,25 @@ export function App() {
       );
       if (trimmedNext) {
         const promoted = promoteLocalLogsForCloudSync();
-        if (urlChanged || targetsChanged) {
-          pushLibraryToCloud(
-            savedMeals,
-            customBarcodes,
-            { calorieTarget: next.calorieTarget, proteinTarget: next.proteinTarget },
-            trimmedNext
-          );
-        }
-        if (urlChanged || promoted > 0) {
-          void syncQueue(trimmedNext, true).then(() => {
+        if (urlChanged) {
+          void syncQueue(trimmedNext, true, {
+            mergeLocalLibrary: true,
+            skipTargetsRestore: targetsChanged,
+          }).then(() => {
             void retryOfflineQueue(false, trimmedNext);
           });
+        } else {
+          if (targetsChanged) {
+            pushLibraryToCloud(
+              savedMeals,
+              customBarcodes,
+              { calorieTarget: next.calorieTarget, proteinTarget: next.proteinTarget },
+              trimmedNext
+            );
+          }
+          if (promoted > 0) {
+            void retryOfflineQueue(false, trimmedNext);
+          }
         }
       } else if (urlChanged) {
         void syncQueue('', true);
@@ -1450,7 +1610,7 @@ export function App() {
       setSettings(nextSettings);
       saveSettings(nextSettings);
       promoteLocalLogsForCloudSync();
-      void syncQueue(trimmed, true).then(() => {
+      void syncQueue(trimmed, true, { mergeLocalLibrary: true }).then(() => {
         void retryOfflineQueue(false, trimmed);
       });
     },
@@ -1617,7 +1777,7 @@ export function App() {
   );
 
   const handleLogMeal = useCallback(
-    (rawPayload: NutritionLogPayload) => {
+    (rawPayload: NutritionLogPayload, options?: { customSuccessToast?: string }) => {
       unlockAudio();
       playLogConfirmCue(settings.soundEnabled, settings.hapticsEnabled);
 
@@ -1644,7 +1804,10 @@ export function App() {
       });
 
       if (mock) {
-        showToast(`Logged ${payload.calories} kcal`, 'success');
+        showToast(
+          options?.customSuccessToast ?? `Logged ${payload.calories} kcal`,
+          'success'
+        );
         return;
       }
 
@@ -1657,7 +1820,10 @@ export function App() {
         return;
       }
 
-      showToast(`Logging ${payload.name}...`, 'info');
+      showToast(
+        options?.customSuccessToast ?? `Logging ${payload.name}...`,
+        options?.customSuccessToast ? 'success' : 'info'
+      );
       void postNutritionLog(settings.apiUrl, payload)
         .then((res) => {
           setNutritionLog((prev) =>
@@ -1674,7 +1840,8 @@ export function App() {
             )
           );
           showToast(
-            res.tab ? `Logged to ${res.tab}` : `Logged ${payload.calories} kcal`,
+            options?.customSuccessToast ??
+              (res.tab ? `Logged to ${res.tab}` : `Logged ${payload.calories} kcal`),
             'success'
           );
         })
@@ -1964,6 +2131,38 @@ export function App() {
       );
 
       handleLogMeal(payload);
+    },
+    [handleLogMeal, selectedNutritionDate]
+  );
+
+  const handleRepeatMealToday = useCallback(
+    (entry: NutritionLogEntry) => {
+      const today = getTodayISO();
+      const timeLabel = new Date().toLocaleTimeString(undefined, {
+        hour: 'numeric',
+        minute: '2-digit',
+      });
+      const payload: NutritionLogPayload = {
+        type: 'nutrition',
+        date: today,
+        time: timeLabel,
+        meal: entry.payload.meal,
+        name: entry.payload.name,
+        calories: entry.payload.calories,
+        protein: entry.payload.protein,
+        carbs: entry.payload.carbs,
+        fat: entry.payload.fat,
+        servingLabel: entry.payload.servingLabel,
+        source: entry.payload.source,
+        barcode: entry.payload.barcode,
+        notes: entry.payload.notes,
+      };
+      const isFromPastDay = selectedNutritionDate !== today;
+      handleLogMeal(payload, {
+        customSuccessToast: isFromPastDay
+          ? `Logged "${entry.payload.name}" to Today (${entry.payload.calories} kcal)`
+          : `Logged "${entry.payload.name}" again (${entry.payload.calories} kcal)`,
+      });
     },
     [handleLogMeal, selectedNutritionDate]
   );
@@ -3091,6 +3290,9 @@ export function App() {
                   <QueueCard
                     key={`${item.id}-${item.row ?? 'x'}`}
                     item={item}
+                    bestWeight={bestWeightByExercise.get(
+                      normalizeExerciseKey(item.exercise)
+                    )}
                     hapticsEnabled={settings.hapticsEnabled}
                     onStartSetRest={handleStartIntermediateSetRest}
                     onLogSet={(payload, queueId) => handleLogSet(payload, queueId)}
@@ -3161,6 +3363,12 @@ export function App() {
                   setEditingMealEntry(entry);
                   setAddMealMode('manual');
                   setShowAddMeal(true);
+                }}
+                onRepeatMealToday={handleRepeatMealToday}
+                onOpenAddExercise={() => {
+                  triggerHaptic(10, settings.hapticsEnabled);
+                  setEditingLiftEntry(null);
+                  setShowAddSheet(true);
                 }}
                 onEditLift={(entry) => {
                   triggerHaptic(10, settings.hapticsEnabled);
@@ -3276,6 +3484,8 @@ export function App() {
         open={showAddSheet}
         exercises={exercises}
         sessionLog={sessionLog}
+        bestWeightByExercise={bestWeightByExercise}
+        targetDate={activeTab === 'nutrition' ? selectedNutritionDate : todayIso}
         editingEntry={editingLiftEntry}
         hapticsEnabled={settings.hapticsEnabled}
         onClose={() => {

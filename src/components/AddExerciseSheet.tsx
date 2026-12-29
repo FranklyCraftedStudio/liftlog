@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, History, Search, X } from 'lucide-react';
+import { Award, Calendar, Check, History, Search, X } from 'lucide-react';
 import {
   getMuscleBadgeStyle,
   getTodayISO,
@@ -10,12 +10,15 @@ import {
 import type { LogSetPayload, SessionLogEntry } from '../types';
 import { useModalBackHandler } from '../utils/backStack';
 import { triggerHaptic } from '../utils/feedback';
+import { formatWeightDelta, normalizeExerciseKey } from '../utils/pr';
 import { NumberStepper } from './NumberStepper';
 
 interface AddExerciseSheetProps {
   open: boolean;
   exercises: string[];
   sessionLog?: SessionLogEntry[];
+  bestWeightByExercise?: ReadonlyMap<string, number>;
+  targetDate?: string;
   editingEntry?: SessionLogEntry | null;
   hapticsEnabled: boolean;
   onClose: () => void;
@@ -27,6 +30,8 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
   open,
   exercises,
   sessionLog = [],
+  bestWeightByExercise,
+  targetDate,
   editingEntry = null,
   hapticsEnabled,
   onClose,
@@ -35,6 +40,7 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
 }) => {
   const [query, setQuery] = useState('');
   const [showSuggestions, setShowSuggestions] = useState(false);
+  const [date, setDate] = useState<string>(() => targetDate || getTodayISO());
   const [muscleGroup, setMuscleGroup] = useState<string>('Chest');
   const [weight, setWeight] = useState<number>(45);
   const [reps, setReps] = useState<number>(10);
@@ -70,6 +76,7 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
       wasEditingRef.current = true;
       const p = editingEntry.payload;
       setQuery(p.exercise);
+      setDate(p.date || getTodayISO());
       setMuscleGroup(p.muscleGroup);
       setWeight(p.weight);
       setReps(p.reps);
@@ -77,19 +84,31 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
       setRir(p.rir ?? '');
       setNotes(p.notes ?? '');
       setShowSuggestions(false);
-    } else if (wasEditingRef.current) {
-      wasEditingRef.current = false;
-      lastAutofilledRef.current = '';
-      setQuery('');
-      setMuscleGroup('Chest');
-      setWeight(45);
-      setReps(10);
-      setSets(3);
-      setRir('');
-      setNotes('');
-      setShowSuggestions(false);
+    } else {
+      setDate(targetDate || getTodayISO());
+      if (wasEditingRef.current) {
+        wasEditingRef.current = false;
+        lastAutofilledRef.current = '';
+        setQuery('');
+        setMuscleGroup('Chest');
+        setWeight(45);
+        setReps(10);
+        setSets(3);
+        setRir('');
+        setNotes('');
+        setShowSuggestions(false);
+      }
     }
-  }, [open, editingEntry]);
+  }, [open, editingEntry, targetDate]);
+
+  const todayIso = getTodayISO();
+  const isTodaySelected = date === todayIso;
+  const currentBestWeight = useMemo(() => {
+    const key = normalizeExerciseKey(query);
+    if (!key) return 0;
+    return bestWeightByExercise?.get(key) ?? 0;
+  }, [bestWeightByExercise, query]);
+  const isNewPr = !editingEntry && currentBestWeight > 0 && weight > currentBestWeight;
 
   const matchedLastEntry = useMemo(() => {
     if (editingEntry) return null;
@@ -143,7 +162,7 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
     const payload: LogSetPayload = {
       entryId: editingEntry?.payload.entryId ?? editingEntry?.localId,
       queueId: editingEntry?.payload.queueId ?? '',
-      date: editingEntry ? editingEntry.payload.date : getTodayISO(),
+      date: date || getTodayISO(),
       muscleGroup,
       exercise: exerciseName,
       sets: Math.max(1, Math.round(sets)),
@@ -185,15 +204,26 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
           <div className="mx-auto mb-2.5 h-1 w-10 rounded-full bg-zinc-700 sm:hidden" />
           <div className="flex items-center justify-between">
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-lg font-extrabold tracking-tight text-white">
                   {editingEntry ? 'Edit Logged Set' : 'Add Exercise'}
                 </h2>
-                {editingEntry && (
-                  <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-300">
-                    {editingEntry.payload.date}
+                <label className="relative inline-flex cursor-pointer items-center gap-1 rounded-full border border-zinc-700 bg-zinc-950 px-2.5 py-0.5 text-[11px] font-bold transition hover:border-emerald-500/50">
+                  <Calendar className="h-3 w-3 text-emerald-400" />
+                  <span className={isTodaySelected ? 'text-emerald-300' : 'text-amber-300'}>
+                    {isTodaySelected ? 'Today' : date}
                   </span>
-                )}
+                  <input
+                    type="date"
+                    value={date}
+                    max={todayIso}
+                    aria-label="Workout date"
+                    onChange={(e) => {
+                      if (e.target.value) setDate(e.target.value);
+                    }}
+                    className="absolute inset-0 cursor-pointer opacity-0"
+                  />
+                </label>
               </div>
               <p className="text-xs text-zinc-400">
                 {editingEntry
@@ -278,13 +308,31 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
               </div>
             )}
 
-            {matchedLastEntry && (
-              <div className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-bold text-emerald-300">
-                <History className="h-3 w-3 shrink-0" />
-                <span>
-                  Last: {matchedLastEntry.payload.sets}×{matchedLastEntry.payload.reps} @{' '}
-                  {matchedLastEntry.payload.weight} lb · {matchedLastEntry.payload.date}
-                </span>
+            {(matchedLastEntry || currentBestWeight > 0 || isNewPr) && (
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                {matchedLastEntry && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-bold text-emerald-300">
+                    <History className="h-3 w-3 shrink-0" />
+                    <span>
+                      Last: {matchedLastEntry.payload.sets}×{matchedLastEntry.payload.reps} @{' '}
+                      {matchedLastEntry.payload.weight} lb · {matchedLastEntry.payload.date}
+                    </span>
+                  </span>
+                )}
+                {currentBestWeight > 0 && !isNewPr && (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-[11px] font-bold tabular-nums text-zinc-300">
+                    <Award className="h-3 w-3 shrink-0 text-amber-400" />
+                    <span>PR: {currentBestWeight} lb</span>
+                  </span>
+                )}
+                {isNewPr && (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-500/15 px-2.5 py-1 text-[11px] font-extrabold tabular-nums text-amber-300">
+                    <Award className="h-3 w-3 shrink-0 text-amber-300" />
+                    <span>
+                      New PR ({formatWeightDelta(weight - currentBestWeight)})!
+                    </span>
+                  </span>
+                )}
               </div>
             )}
           </div>
@@ -411,7 +459,13 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
             className="flex min-h-[54px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-base font-extrabold text-zinc-950 shadow-md shadow-emerald-500/20 transition hover:bg-emerald-400 active:scale-[0.98] disabled:bg-zinc-800 disabled:text-zinc-500 disabled:shadow-none"
           >
             <Check className="h-5 w-5" strokeWidth={3} />
-            <span>{editingEntry ? 'Save Changes' : 'Log Exercise'}</span>
+            <span>
+              {editingEntry
+                ? 'Save Changes'
+                : isTodaySelected
+                  ? 'Log Exercise'
+                  : `Log Exercise (${date})`}
+            </span>
           </button>
         </form>
       </div>

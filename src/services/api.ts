@@ -80,6 +80,22 @@ export async function fetchQueueAndExercises(apiUrl: string): Promise<QueueApiRe
       mergedSet.add(q.exercise);
     }
 
+    const rawTargets = data.targets as
+      | { calorieTarget?: unknown; proteinTarget?: unknown }
+      | undefined;
+    const targets =
+      rawTargets &&
+      typeof rawTargets === 'object' &&
+      Number.isFinite(Number(rawTargets.calorieTarget)) &&
+      Number(rawTargets.calorieTarget) >= 500 &&
+      Number.isFinite(Number(rawTargets.proteinTarget)) &&
+      Number(rawTargets.proteinTarget) >= 20
+        ? {
+            calorieTarget: Math.round(Number(rawTargets.calorieTarget)),
+            proteinTarget: Math.round(Number(rawTargets.proteinTarget)),
+          }
+        : undefined;
+
     return {
       schemaVersion: typeof data.schemaVersion === 'number' ? data.schemaVersion : 1,
       queue,
@@ -90,6 +106,7 @@ export async function fetchQueueAndExercises(apiUrl: string): Promise<QueueApiRe
         data.customBarcodes && typeof data.customBarcodes === 'object'
           ? data.customBarcodes
           : undefined,
+      targets,
       history: data.history && typeof data.history === 'object' ? data.history : undefined,
     };
   } finally {

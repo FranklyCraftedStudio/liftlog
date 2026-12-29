@@ -9,6 +9,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CloudUpload,
+  Copy,
   Dumbbell,
   Flame,
   Footprints,
@@ -55,6 +56,8 @@ interface NutritionViewProps {
   onSelectDate: (iso: string) => void;
   onOpenAddMeal: (mode: AddMealInitialMode) => void;
   onEditEntry: (entry: NutritionLogEntry) => void;
+  onRepeatMealToday: (entry: NutritionLogEntry) => void;
+  onOpenAddExercise?: () => void;
   onEditLift?: (entry: SessionLogEntry) => void;
   onDeleteLift?: (localId: string) => void;
   onOpenMovement: (section: 'steps' | 'workout') => void;
@@ -139,6 +142,8 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
   onSelectDate,
   onOpenAddMeal,
   onEditEntry,
+  onRepeatMealToday,
+  onOpenAddExercise,
   onEditLift,
   onDeleteLift,
   onOpenMovement,
@@ -828,6 +833,27 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
                         {statusLabel}
                       </span>
                     </div>
+                    {!isViewingToday ? (
+                      <button
+                        type="button"
+                        onClick={() => onRepeatMealToday(entry)}
+                        title="Log this meal onto Today"
+                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2 text-[10px] font-extrabold text-emerald-300 transition hover:bg-emerald-500/20 active:scale-95"
+                      >
+                        <Plus className="h-3 w-3" strokeWidth={2.8} />
+                        <span>Today</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onRepeatMealToday(entry)}
+                        aria-label={`Log another serving of ${entry.payload.name}`}
+                        title="Log another serving today"
+                        className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-800 hover:text-emerald-300"
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                     {(() => {
                       const isSaved = savedMeals.some(
                         (m) => m.name.trim().toLowerCase() === entry.payload.name.trim().toLowerCase()
@@ -914,7 +940,7 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
       )}
 
       {/* Workouts Logged on Selected Date */}
-      {dayWorkouts.length > 0 && (
+      {dayWorkouts.length > 0 ? (
         <section className="space-y-2 rounded-2xl border border-zinc-800/90 bg-zinc-900/90 p-3.5">
           <div className="flex items-center justify-between">
             <span className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-sky-300">
@@ -923,9 +949,21 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
                 Workouts Logged ({dayWorkouts.length})
               </span>
             </span>
-            <span className="text-[11px] font-bold tabular-nums text-zinc-400">
-              {dayWorkouts.reduce((s, w) => s + w.payload.sets, 0)} total sets
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-bold tabular-nums text-zinc-400">
+                {dayWorkouts.reduce((s, w) => s + w.payload.sets, 0)} total sets
+              </span>
+              {onOpenAddExercise && (
+                <button
+                  type="button"
+                  onClick={onOpenAddExercise}
+                  className="inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/10 px-2 py-1 text-[10px] font-extrabold text-sky-300 transition active:scale-95"
+                >
+                  <Plus className="h-3 w-3" strokeWidth={2.8} />
+                  <span>Add Set</span>
+                </button>
+              )}
+            </div>
           </div>
           <div className="space-y-2">
             {dayWorkouts.map((w) => (
@@ -981,7 +1019,16 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
             ))}
           </div>
         </section>
-      )}
+      ) : !isViewingToday && onOpenAddExercise ? (
+        <button
+          type="button"
+          onClick={onOpenAddExercise}
+          className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/50 px-4 py-2.5 text-xs font-bold text-zinc-400 transition hover:border-sky-500/40 hover:text-sky-300 active:scale-[0.99]"
+        >
+          <Dumbbell className="h-3.5 w-3.5 text-sky-400" />
+          <span>+ Log Workout Set for {dateInfo.dateText}</span>
+        </button>
+      ) : null}
     </div>
   );
 };

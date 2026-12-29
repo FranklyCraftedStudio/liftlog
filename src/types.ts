@@ -69,6 +69,10 @@ export interface QueueApiResponse {
   stats?: WeeklyStatsData;
   savedMeals?: SavedMeal[];
   customBarcodes?: Record<string, BarcodeProduct>;
+  targets?: {
+    calorieTarget: number;
+    proteinTarget: number;
+  };
   history?: SheetMultiDayHistory;
 }
 

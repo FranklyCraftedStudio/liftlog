@@ -1,12 +1,21 @@
 import React, { useState } from 'react';
-import { Check, CheckCheck, MessageSquarePlus, RotateCcw, StickyNote } from 'lucide-react';
+import {
+  Award,
+  Check,
+  CheckCheck,
+  MessageSquarePlus,
+  RotateCcw,
+  StickyNote,
+} from 'lucide-react';
 import { getMuscleBadgeStyle, getTodayISO, RIR_OPTIONS } from '../config';
 import type { LogSetPayload, QueueItem } from '../types';
 import { triggerHaptic } from '../utils/feedback';
+import { formatWeightDelta } from '../utils/pr';
 import { NumberStepper } from './NumberStepper';
 
 interface QueueCardProps {
   item: QueueItem;
+  bestWeight?: number;
   hapticsEnabled: boolean;
   onStartSetRest?: (exerciseName: string, setNumber: number, totalSets: number) => void;
   onLogSet: (payload: LogSetPayload, queueItemId: string) => void;
@@ -19,6 +28,7 @@ interface CompletedSetRecord {
 
 export const QueueCard: React.FC<QueueCardProps> = ({
   item,
+  bestWeight,
   hapticsEnabled,
   onStartSetRest,
   onLogSet,
@@ -34,6 +44,8 @@ export const QueueCard: React.FC<QueueCardProps> = ({
   const totalTargetSets = Math.max(1, Math.round(sets));
   const currentSetNum = Math.min(totalTargetSets, completedSets.length + 1);
   const isFinalSet = completedSets.length >= totalTargetSets - 1;
+  const hasExistingPr = typeof bestWeight === 'number' && bestWeight > 0;
+  const isNewPr = hasExistingPr && weight > bestWeight;
 
   const handleToggleRir = (option: string) => {
     triggerHaptic(10, hapticsEnabled);
@@ -117,9 +129,18 @@ export const QueueCard: React.FC<QueueCardProps> = ({
           >
             {item.muscleGroup}
           </span>
-          <span className="text-[11px] font-medium tabular-nums text-zinc-500">
-            Target {item.sets}×{item.reps} @ {item.weight} lb
-          </span>
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium tabular-nums text-zinc-500">
+            <span>
+              Target {item.sets}×{item.reps} @ {item.weight} lb
+              {hasExistingPr && !isNewPr ? ` · PR ${bestWeight} lb` : ''}
+            </span>
+            {isNewPr && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-500/15 px-2 py-0.5 text-[10px] font-extrabold text-amber-300">
+                <Award className="h-3 w-3 shrink-0" />
+                <span>New PR ({formatWeightDelta(weight - bestWeight!)})</span>
+              </span>
+            )}
+          </div>
         </div>
 
         <h2 className="text-[18px] font-bold leading-snug tracking-tight text-white">

@@ -268,3 +268,23 @@ export function saveLastSyncAt(iso: string): void {
     // Ignore storage errors
   }
 }
+
+export function loadLibrarySynced(): boolean {
+  try {
+    return localStorage.getItem(STORAGE_KEYS.librarySynced) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function saveLibrarySynced(synced: boolean): void {
+  try {
+    if (synced) {
+      localStorage.setItem(STORAGE_KEYS.librarySynced, '1');
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.librarySynced);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}

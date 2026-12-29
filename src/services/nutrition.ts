@@ -4,7 +4,7 @@ import { loadCustomBarcodes } from '../utils/storage';
 const GEMINI_MODELS = [
   'gemini-3.5-flash-lite',
   'gemini-3.5-flash',
-  'gemini-2.5-flash',
+  'gemini-helium',
 ] as const;
 
 function toNum(val: unknown): number {
@@ -329,11 +329,24 @@ async function callGeminiNutrition(
           // Ignore parse error
         }
 
-        const isModelUnavailable =
-          res.status === 404 ||
-          /no longer available|not found|not supported for generateContent/i.test(detail);
+        const isInvalidKey =
+          res.status === 401 ||
+          ((res.status === 400 || res.status === 403) &&
+            /api[_\s-]?key|unauthenticated/i.test(detail));
 
-        if (isModelUnavailable && i < GEMINI_MODELS.length - 1) {
+        const shouldTryNextModel =
+          !isInvalidKey &&
+          (res.status === 404 ||
+            res.status === 429 ||
+            res.status === 500 ||
+            res.status === 502 ||
+            res.status === 503 ||
+            res.status === 504 ||
+            /no longer available|not found|not supported for generateContent|quota|rate limit|resource_exhausted|overloaded|unavailable/i.test(
+              detail
+            ));
+
+        if (shouldTryNextModel && i < GEMINI_MODELS.length - 1) {
           lastError = new Error(detail);
           continue;
         }
@@ -368,6 +381,16 @@ async function callGeminiNutrition(
             : 'medium',
         notes: String(parsed.notes || '').trim(),
       };
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        const timeoutErr = new Error('AI request timed out — check signal and try again.');
+        if (i < GEMINI_MODELS.length - 1) {
+          lastError = timeoutErr;
+          continue;
+        }
+        throw timeoutErr;
+      }
+      throw err;
     } finally {
       window.clearTimeout(timeout);
     }
