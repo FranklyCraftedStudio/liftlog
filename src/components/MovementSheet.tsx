@@ -82,7 +82,6 @@ export const MovementSheet: React.FC<MovementSheetProps> = ({
     estimateActivityCalories('Weightlifting', 45, 'Moderate', currentWeightLb)
   );
   const [caloriesEdited, setCaloriesEdited] = useState<boolean>(false);
-  const [countInBudget, setCountInBudget] = useState<boolean>(true);
   const [notes, setNotes] = useState<string>('');
 
   useModalBackHandler(open, onClose);
@@ -124,7 +123,7 @@ export const MovementSheet: React.FC<MovementSheetProps> = ({
       intensity,
       caloriesBurned: Math.max(0, Math.round(customCalories)),
       weightUsed: currentWeightLb,
-      countInBudget,
+      countInBudget: false,
       source: 'manual',
       notes: notes.trim(),
     };
@@ -210,11 +209,11 @@ export const MovementSheet: React.FC<MovementSheetProps> = ({
                   Estimated Movement Burn
                 </p>
                 <p className="mt-1 text-4xl font-black tabular-nums text-emerald-400">
-                  +{estimatedStepBurn}{' '}
+                  {estimatedStepBurn}{' '}
                   <span className="text-base font-bold text-zinc-400">kcal</span>
                 </p>
                 <p className="mt-1 text-xs text-zinc-500">
-                  Calculated from {stepsDraft.toLocaleString()} steps at {currentWeightLb} lb
+                  {stepsDraft.toLocaleString()} steps at {currentWeightLb} lb · tracked separately
                 </p>
               </div>
 
@@ -359,10 +358,9 @@ export const MovementSheet: React.FC<MovementSheetProps> = ({
             </form>
           ) : (
             <form noValidate onSubmit={handleLogWorkoutSubmit} className="space-y-4">
-              <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-200/90">
-                Normal lifting sets on the <strong>Workouts</strong> tab do{' '}
-                <strong>not</strong> auto-add calories. Only workouts you explicitly mark here (or
-                push via your Gemini AI brain) count toward your calorie budget.
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 px-3 py-2 text-[11px] leading-relaxed text-zinc-300">
+                Burned calories from steps and workouts are tracked separately and are{' '}
+                <strong>not</strong> added to your daily food calorie counter.
               </div>
 
               {/* Workout Type */}
@@ -488,28 +486,6 @@ export const MovementSheet: React.FC<MovementSheetProps> = ({
                 </div>
               </div>
 
-              {/* Explicit Budget Opt-In Toggle */}
-              <button
-                type="button"
-                onClick={() => setCountInBudget((v) => !v)}
-                className="flex min-h-[48px] w-full items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950/90 px-3.5 text-left"
-              >
-                <span className="text-xs font-bold text-zinc-200">
-                  Add to today&apos;s calorie budget
-                </span>
-                <span
-                  className={`inline-flex h-6 w-11 items-center rounded-full p-0.5 transition ${
-                    countInBudget ? 'bg-emerald-500' : 'bg-zinc-700'
-                  }`}
-                >
-                  <span
-                    className={`h-5 w-5 rounded-full bg-white transition-transform ${
-                      countInBudget ? 'translate-x-5' : 'translate-x-0'
-                    }`}
-                  />
-                </span>
-              </button>
-
               <input
                 type="text"
                 value={notes}
@@ -523,7 +499,7 @@ export const MovementSheet: React.FC<MovementSheetProps> = ({
                 className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-base font-extrabold text-zinc-950 shadow-md shadow-emerald-500/20 transition active:scale-[0.98]"
               >
                 <Check className="h-5 w-5" strokeWidth={3} />
-                <span>Log Workout Burn (+{customCalories} kcal)</span>
+                <span>Log Workout Burn ({customCalories} kcal)</span>
               </button>
 
               {/* Existing today burn workouts */}
@@ -542,8 +518,7 @@ export const MovementSheet: React.FC<MovementSheetProps> = ({
                           {act.payload.activity} · {act.payload.durationMinutes} min
                         </p>
                         <p className="text-zinc-400">
-                          +{act.payload.caloriesBurned} kcal{' '}
-                          {act.payload.countInBudget ? '(in budget)' : '(tracked only)'}
+                          {act.payload.caloriesBurned} kcal burned
                         </p>
                       </div>
                       <button

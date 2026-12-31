@@ -2662,7 +2662,7 @@ export function App() {
 
       if (mock) {
         if (!silent) {
-          showToast(`${safeSteps.toLocaleString()} steps (+${computedBurn} kcal)`, 'success');
+          showToast(`${safeSteps.toLocaleString()} steps (${computedBurn} kcal burned)`, 'success');
         }
         return;
       }
@@ -2692,7 +2692,7 @@ export function App() {
           );
           if (!silent) {
             showToast(
-              `Synced ${safeSteps.toLocaleString()} steps (+${computedBurn} kcal)`,
+              `Synced ${safeSteps.toLocaleString()} steps (${computedBurn} kcal burned)`,
               'success'
             );
           }
@@ -2735,12 +2735,7 @@ export function App() {
       ]);
 
       if (mock) {
-        showToast(
-          payload.countInBudget
-            ? `Added +${payload.caloriesBurned} kcal burn`
-            : `Logged ${payload.activity} burn`,
-          'success'
-        );
+        showToast(`Logged ${payload.caloriesBurned} kcal workout burn`, 'success');
         return;
       }
 
@@ -2757,7 +2752,7 @@ export function App() {
               a.localId === localId ? { ...a, status: 'synced', row: res.row } : a
             )
           );
-          showToast(`Synced +${payload.caloriesBurned} kcal workout burn`, 'success');
+          showToast(`Synced ${payload.caloriesBurned} kcal workout burn`, 'success');
         })
         .catch(() => {
           enqueueMiscSync(payload, localId);
@@ -3118,11 +3113,11 @@ export function App() {
     const foodCals = todayEntries.reduce((s, e) => s + e.payload.calories, 0);
     const foodPro = todayEntries.reduce((s, e) => s + e.payload.protein, 0);
     const workoutBurn = todayActivities.reduce(
-      (s, a) => (a.payload.countInBudget ? s + a.payload.caloriesBurned : s),
+      (s, a) => s + a.payload.caloriesBurned,
       0
     );
     const totalBurn = todayStepsEntry.caloriesBurned + workoutBurn;
-    const calLeft = settings.calorieTarget + totalBurn - foodCals;
+    const calLeft = settings.calorieTarget - foodCals;
 
     void syncAndroidHomeWidget({
       date: todayIso,

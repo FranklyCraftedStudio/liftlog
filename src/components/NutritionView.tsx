@@ -21,7 +21,7 @@ import {
   Utensils,
   X,
 } from 'lucide-react';
-import { getMuscleBadgeStyle, getTodayISO } from '../config';
+import { getMuscleBadgeStyle, getTodayISO, STORAGE_KEYS } from '../config';
 import type {
   ActivityBurnEntry,
   DailyNutritionStat,
@@ -177,6 +177,32 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
   const [weightDraft, setWeightDraft] = useState<number>(latestWeight?.weight ?? 202.5);
   const [weightNotes, setWeightNotes] = useState('');
   const [quickMultipliers, setQuickMultipliers] = useState<Record<string, number>>({});
+  const [showCaloriesEaten, setShowCaloriesEaten] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEYS.calorieDisplayMode) === 'eaten';
+    } catch {
+      return false;
+    }
+  });
+  const [showProteinLeft, setShowProteinLeft] = useState<boolean>(false);
+
+  const handleToggleCalorieMode = () => {
+    triggerHaptic(8, hapticsEnabled);
+    setShowCaloriesEaten((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(STORAGE_KEYS.calorieDisplayMode, next ? 'eaten' : 'left');
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const handleToggleProteinMode = () => {
+    triggerHaptic(8, hapticsEnabled);
+    setShowProteinLeft((prev) => !prev);
+  };
 
   useEffect(() => {
     if (!showWeightEditor && latestWeight?.weight) {
@@ -212,21 +238,21 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
       }
     : localTotals;
 
-  // Only count explicitly approved workout burns + daily step movement
-  const approvedWorkoutBurn = todayActivities.reduce(
-    (sum, a) => (a.payload.countInBudget ? sum + a.payload.caloriesBurned : sum),
+  // Burned calories (daily steps + logged workouts) are tracked separately and not added to the food calorie counter
+  const workoutCaloriesBurned = todayActivities.reduce(
+    (sum, a) => sum + a.payload.caloriesBurned,
     0
   );
-  const totalMovementBurn = stepCaloriesBurned + approvedWorkoutBurn;
-  const effectiveGoal = calorieTarget + totalMovementBurn;
-  const calRemaining = effectiveGoal - totals.calories;
+  const totalMovementBurn = stepCaloriesBurned + workoutCaloriesBurned;
+  const calRemaining = calorieTarget - totals.calories;
 
-  const ringPct = Math.min(1, totals.calories / Math.max(1, effectiveGoal));
+  const ringPct = Math.min(1, totals.calories / Math.max(1, calorieTarget));
   const ringRadius = 46;
   const ringCircumference = 2 * Math.PI * ringRadius;
   const ringOffset = ringCircumference * (1 - ringPct);
 
   const proPct = Math.min(100, Math.round((totals.protein / Math.max(1, proteinTarget)) * 100));
+  const proteinRemaining = Math.round((proteinTarget - totals.protein) * 10) / 10;
 
   const handleWeightSave = (e: React.FormEvent) => {
     e.preventDefault();
@@ -368,8 +394,18 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
       {/* BitePal-inspired Hero Calorie Ring & Macro Dashboard */}
       <section className="rounded-3xl border border-zinc-800/90 bg-gradient-to-b from-zinc-900 to-zinc-900/90 p-4 shadow-xl shadow-black/40">
         <div className="flex items-center gap-4">
-          {/* Circular Calorie Budget Ring */}
-          <div className="relative flex h-[112px] w-[112px] shrink-0 items-center justify-center">
+          {/* Circular Calorie Budget Ring (Tap to swap between kcal left and kcal eaten) */}
+          <button
+            type="button"
+            onClick={handleToggleCalorieMode}
+            aria-label={
+              showCaloriesEaten
+                ? `${totals.calories.toLocaleString()} calories eaten. Tap to show calories left.`
+                : `${Math.abs(calRemaining).toLocaleString()} calories ${calRemaining >= 0 ? 'left' : 'over'}. Tap to show calories eaten.`
+            }
+            title="Tap to swap between calories eaten and calories left"
+            className="relative flex h-[112px] w-[112px] shrink-0 cursor-pointer items-center justify-center rounded-full transition active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+          >
             <svg className="h-full w-full -rotate-90" viewBox="0 0 112 112">
               <circle
                 cx="56"
@@ -392,54 +428,107 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
                 className="transition-all duration-300"
               />
             </svg>
-            <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+            <div className="absolute inset-0 flex flex-col items-center justify-center px-2 text-center">
               <span
                 className={`text-xl font-black leading-none tabular-nums ${
-                  calRemaining < 0 ? 'text-amber-300' : 'text-white'
+                  calRemaining < 0
+                    ? 'text-amber-300'
+                    : showCaloriesEaten
+                      ? 'text-emerald-300'
+                      : 'text-white'
                 }`}
               >
-                {Math.abs(calRemaining).toLocaleString()}
+                {showCaloriesEaten
+                  ? totals.calories.toLocaleString()
+                  : Math.abs(calRemaining).toLocaleString()}
               </span>
-              <span className="mt-1 text-[10px] font-bold uppercase tracking-wider text-zinc-400">
-                {calRemaining >= 0 ? 'kcal left' : 'kcal over'}
+              <span
+                className={`mt-1 text-[10px] font-bold uppercase tracking-wider ${
+                  showCaloriesEaten ? 'text-emerald-400' : 'text-zinc-400'
+                }`}
+              >
+                {showCaloriesEaten
+                  ? 'kcal eaten'
+                  : calRemaining >= 0
+                    ? 'kcal left'
+                    : 'kcal over'}
               </span>
             </div>
-          </div>
+          </button>
 
-          {/* Right Equation & Protein Goal */}
+          {/* Right Summary & Protein Goal */}
           <div className="min-w-0 flex-1 space-y-2.5">
             <div className="grid grid-cols-3 gap-1.5 text-center">
-              <div className="rounded-xl bg-zinc-950/80 px-1.5 py-1.5">
+              <button
+                type="button"
+                onClick={handleToggleCalorieMode}
+                title="Tap to swap eaten and left"
+                className="cursor-pointer rounded-xl bg-zinc-950/80 px-1.5 py-1.5 transition hover:bg-zinc-950 active:scale-95"
+              >
                 <p className="text-[9px] font-bold uppercase text-zinc-500">Goal</p>
                 <p className="text-xs font-extrabold tabular-nums text-zinc-200">
                   {calorieTarget.toLocaleString()}
                 </p>
-              </div>
-              <div className="rounded-xl bg-zinc-950/80 px-1.5 py-1.5">
-                <p className="text-[9px] font-bold uppercase text-zinc-500">Food</p>
-                <p className="text-xs font-extrabold tabular-nums text-white">
-                  {totals.calories.toLocaleString()}
+              </button>
+              <button
+                type="button"
+                onClick={handleToggleCalorieMode}
+                title="Tap to swap eaten and left"
+                className="cursor-pointer rounded-xl bg-zinc-950/80 px-1.5 py-1.5 transition hover:bg-zinc-950 active:scale-95"
+              >
+                <p className="text-[9px] font-bold uppercase text-zinc-500">
+                  {showCaloriesEaten
+                    ? calRemaining >= 0
+                      ? 'Left'
+                      : 'Over'
+                    : 'Eaten'}
                 </p>
-              </div>
+                <p
+                  className={`text-xs font-extrabold tabular-nums ${
+                    showCaloriesEaten && calRemaining < 0 ? 'text-amber-300' : 'text-white'
+                  }`}
+                >
+                  {showCaloriesEaten
+                    ? Math.abs(calRemaining).toLocaleString()
+                    : totals.calories.toLocaleString()}
+                </p>
+              </button>
               <button
                 type="button"
                 onClick={() => onOpenMovement('steps')}
-                className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-1.5 transition active:scale-95"
+                title="Burned calories (tracked separately)"
+                className="cursor-pointer rounded-xl border border-zinc-800 bg-zinc-950/80 px-1.5 py-1.5 transition hover:border-emerald-500/35 active:scale-95"
               >
-                <p className="text-[9px] font-bold uppercase text-emerald-400">Burn</p>
+                <p className="text-[9px] font-bold uppercase text-emerald-400">Burned</p>
                 <p className="text-xs font-extrabold tabular-nums text-emerald-300">
-                  +{totalMovementBurn}
+                  {totalMovementBurn.toLocaleString()}
                 </p>
               </button>
             </div>
 
-            {/* Protein Bar */}
-            <div>
+            {/* Protein Bar (Tap to swap between eaten and left) */}
+            <button
+              type="button"
+              onClick={handleToggleProteinMode}
+              title="Tap to swap between protein eaten and protein left"
+              className="block w-full cursor-pointer text-left transition active:scale-[0.99]"
+            >
               <div className="mb-1 flex items-baseline justify-between">
                 <span className="text-[11px] font-bold text-emerald-400">Protein</span>
                 <span className="text-xs font-extrabold tabular-nums text-emerald-300">
-                  {totals.protein}g{' '}
-                  <span className="font-semibold text-zinc-500">/ {proteinTarget}g</span>
+                  {showProteinLeft ? (
+                    <>
+                      {Math.abs(proteinRemaining)}g{' '}
+                      <span className="font-semibold text-zinc-400">
+                        {proteinRemaining >= 0 ? 'left' : 'over'}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      {totals.protein}g{' '}
+                      <span className="font-semibold text-zinc-500">/ {proteinTarget}g</span>
+                    </>
+                  )}
                 </span>
               </div>
               <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-800">
@@ -448,7 +537,7 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
                   style={{ width: `${proPct}%` }}
                 />
               </div>
-            </div>
+            </button>
 
             {/* Carbs & Fat mini strip */}
             <div className="flex items-center justify-between text-[11px] font-bold tabular-nums text-zinc-400">
@@ -523,7 +612,7 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
               <span>Movement</span>
             </span>
             <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums text-emerald-300">
-              +{totalMovementBurn} kcal
+              {totalMovementBurn.toLocaleString()} kcal
             </span>
           </div>
           <div className="mt-2">
@@ -532,9 +621,9 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
               <span className="text-xs font-semibold text-zinc-500">steps</span>
             </p>
             <p className="mt-0.5 truncate text-[11px] text-zinc-400">
-              {approvedWorkoutBurn > 0
-                ? `Steps + ${approvedWorkoutBurn} kcal workout`
-                : 'Tap for steps or burn'}
+              {workoutCaloriesBurned > 0
+                ? `Steps + ${workoutCaloriesBurned} kcal workout`
+                : 'Tracked separately'}
             </p>
           </div>
         </button>
@@ -754,8 +843,8 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
             >
               <Flame className="h-3 w-3 text-emerald-400" />
               <span>
-                {act.payload.activity} {act.payload.durationMinutes}m · +
-                {act.payload.caloriesBurned} kcal
+                {act.payload.activity} {act.payload.durationMinutes}m ·{' '}
+                {act.payload.caloriesBurned} kcal burned
               </span>
             </button>
           ))}

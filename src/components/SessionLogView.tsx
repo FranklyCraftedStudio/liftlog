@@ -397,8 +397,8 @@ export const SessionLogView: React.FC<SessionLogViewProps> = ({
                           className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-bold text-emerald-200"
                         >
                           <Flame className="h-3 w-3 text-emerald-400" />
-                          {b.payload.activity} {b.payload.durationMinutes}m · +
-                          {b.payload.caloriesBurned} kcal
+                          {b.payload.activity} {b.payload.durationMinutes}m ·{' '}
+                          {b.payload.caloriesBurned} kcal burned
                         </span>
                       ))}
                     </div>

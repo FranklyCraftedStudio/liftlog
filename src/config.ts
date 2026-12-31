@@ -56,6 +56,7 @@ export const STORAGE_KEYS = {
   savedMeals: 'liftlog_saved_meals_v1',
   customBarcodes: 'liftlog_custom_barcodes_v1',
   barcodeApiCache: 'liftlog_barcode_api_cache_v1',
+  calorieDisplayMode: 'liftlog_calorie_display_mode_v1',
   librarySynced: 'liftlog_library_synced_v1',
   offlineMisc: 'liftlog_offline_misc_v1',
   deletedActivities: 'liftlog_deleted_activities_v1',

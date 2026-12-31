@@ -15,6 +15,21 @@ import java.util.Locale;
 public class LiftLogWidgetProvider extends AppWidgetProvider {
 
     public static final String WIDGET_PREFS = "liftlog_widget_prefs";
+    public static final String ACTION_TOGGLE_WIDGET_CAL_MODE =
+        "com.franklycrafted.liftlog.ACTION_TOGGLE_WIDGET_CAL_MODE";
+
+    @Override
+    public void onReceive(Context context, Intent intent) {
+        if (intent != null && ACTION_TOGGLE_WIDGET_CAL_MODE.equals(intent.getAction())) {
+            SharedPreferences prefs =
+                context.getSharedPreferences(WIDGET_PREFS, Context.MODE_PRIVATE);
+            boolean showEaten = prefs.getBoolean("showCaloriesEaten", false);
+            prefs.edit().putBoolean("showCaloriesEaten", !showEaten).apply();
+            updateAllWidgets(context);
+            return;
+        }
+        super.onReceive(context, intent);
+    }
 
     @Override
     public void onUpdate(Context context, AppWidgetManager appWidgetManager, int[] appWidgetIds) {
@@ -127,27 +142,33 @@ public class LiftLogWidgetProvider extends AppWidgetProvider {
                 .apply();
         }
 
-        int calLeft;
+        boolean showEaten = prefs.getBoolean("showCaloriesEaten", false);
+        float safeWeightLb = (weightLb > 60f && weightLb < 500f) ? weightLb : 200f;
+        int stepBurn = Math.round(Math.max(0, steps) * safeWeightLb * 0.00022f);
         if (rolledOver || prefs.contains("workoutBurn")) {
-            float safeWeightLb = (weightLb > 60f && weightLb < 500f) ? weightLb : 200f;
-            int stepBurn = Math.round(Math.max(0, steps) * safeWeightLb * 0.00022f);
             calBurn = stepBurn + Math.max(0, workoutBurn);
-            calLeft = calGoal + calBurn - calFood;
-        } else {
-            calLeft = prefs.getInt("caloriesLeft", calGoal + calBurn - calFood);
         }
+        int calLeft = calGoal - calFood;
 
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_liftlog);
 
-        String calHeading = calLeft >= 0 ? nf.format(calLeft) : nf.format(Math.abs(calLeft));
-        String calSubLabel = calLeft >= 0 ? "kcal left" : "kcal over";
+        String calHeading = showEaten
+            ? nf.format(calFood)
+            : (calLeft >= 0 ? nf.format(calLeft) : nf.format(Math.abs(calLeft)));
+        String calSubLabel = showEaten
+            ? "kcal eaten"
+            : (calLeft >= 0 ? "kcal left" : "kcal over");
 
         views.setTextViewText(R.id.widget_updated, updatedAt);
         views.setTextViewText(R.id.widget_cal_value, calHeading);
         views.setTextViewText(R.id.widget_cal_label, calSubLabel);
         views.setTextViewText(
             R.id.widget_cal_breakdown,
-            "Goal " + nf.format(calGoal) + " · Food " + nf.format(calFood) + " · +" + nf.format(calBurn)
+            "Goal " + nf.format(calGoal) + " · " +
+                (showEaten
+                    ? (calLeft >= 0 ? "Left " + nf.format(calLeft) : "Over " + nf.format(Math.abs(calLeft)))
+                    : "Eaten " + nf.format(calFood)) +
+                " · Burn " + nf.format(calBurn)
         );
         views.setTextViewText(R.id.widget_protein_value, protein + "g / " + proteinGoal + "g");
         views.setTextViewText(R.id.widget_steps_value, nf.format(steps) + " steps");
@@ -162,6 +183,16 @@ public class LiftLogWidgetProvider extends AppWidgetProvider {
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
         views.setOnClickPendingIntent(R.id.widget_root, pendingIntent);
+
+        Intent toggleCalIntent = new Intent(context, LiftLogWidgetProvider.class);
+        toggleCalIntent.setAction(ACTION_TOGGLE_WIDGET_CAL_MODE);
+        PendingIntent togglePendingIntent = PendingIntent.getBroadcast(
+            context,
+            4043,
+            toggleCalIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+        views.setOnClickPendingIntent(R.id.widget_cal_box, togglePendingIntent);
 
         appWidgetManager.updateAppWidget(appWidgetId, views);
     }
