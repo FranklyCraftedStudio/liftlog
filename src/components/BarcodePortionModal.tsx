@@ -561,7 +561,7 @@ export const BarcodePortionModal: React.FC<BarcodePortionModalProps> = ({
                     ) : (
                       <>
                         <Camera className="h-3.5 w-3.5 text-emerald-400" />
-                        <span>Snap Nutrition Facts Label to Auto-Fill</span>
+                        <span>Snap Nutrition Label or Front of Can</span>
                       </>
                     )}
                   </button>

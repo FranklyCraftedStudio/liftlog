@@ -177,21 +177,118 @@ export function parseServingGramsFromLabel(label: string): number | null {
     if (val > 0) return round1(val);
   }
 
-  // 3. Fallback to US fluid ounces or weight ounces
+  // 3. Fallback to US fluid ounces or weight ounces (supports multi-pack strings like "12/12oz" or "24 12 fl oz cans")
+  const multiPackOz = clean.match(
+    /\b\d+\s*(?:\/|x|×|\s)\s*(\d+(?:\.\d+)?)\s*(?:fl\.?\s*oz\.?|oz\.?)\b/i
+  );
+  if (multiPackOz) {
+    const singleOz = Number(multiPackOz[1]);
+    if (singleOz > 0 && singleOz <= 64) {
+      return round1(singleOz * 29.5735);
+    }
+  }
+
   const flOzMatch = clean.match(
-    /(?:^|[\s(])(\d+(?:\.\d+)?)\s*(?:fl\.?\s*oz\.?|fluid\s*ounces?|oza)\b/i
+    /(?:^|[\s(/])(\d+(?:\.\d+)?)\s*(?:fl\.?\s*oz\.?|fluid\s*ounces?|oza)\b/i
   );
   if (flOzMatch) {
     const val = Number(flOzMatch[1]);
     if (val > 0) return round1(val * 29.5735);
   }
 
-  const ozMatch = clean.match(/(?:^|[\s(])(\d+(?:\.\d+)?)\s*(?:oz\.?|ounces?|onz)\b/i);
+  const ozMatch = clean.match(/(?:^|[\s(/])(\d+(?:\.\d+)?)\s*(?:oz\.?|ounces?|onz)\b/i);
   if (ozMatch) {
     const val = Number(ozMatch[1]);
     if (val > 0) return round1(val * 28.3495);
   }
 
+  return null;
+}
+
+interface BrewerMacroSpec {
+  pattern: RegExp;
+  canonicalName?: string;
+  calories12oz: number;
+  protein12oz: number;
+  carbs12oz: number;
+  fat12oz: number;
+}
+
+// Official brewer / USDA SR Legacy specs per 12 fl oz (355 mL) for TTB-regulated US beers & seltzers
+// (TTB beverages are excluded from USDA Branded barcode databases and rarely carry Nutrition Facts panels)
+const KNOWN_BREWER_SPECS_12OZ: BrewerMacroSpec[] = [
+  { pattern: /\bmichelob\s+ultra\b/i, canonicalName: 'Michelob Ultra', calories12oz: 95, protein12oz: 0.6, carbs12oz: 2.6, fat12oz: 0 },
+  { pattern: /\bmiller\s+lite\b|\bmiller\b.*\bbeer\b/i, canonicalName: 'Miller Lite', calories12oz: 96, protein12oz: 0.5, carbs12oz: 3.2, fat12oz: 0 },
+  { pattern: /\bcoors\s+light\b/i, canonicalName: 'Coors Light', calories12oz: 102, protein12oz: 0.7, carbs12oz: 5.0, fat12oz: 0 },
+  { pattern: /\bcoors\s+banquet\b/i, canonicalName: 'Coors Banquet', calories12oz: 147, protein12oz: 1.2, carbs12oz: 11.7, fat12oz: 0 },
+  { pattern: /\bbud\s+light\b/i, canonicalName: 'Bud Light', calories12oz: 110, protein12oz: 0.9, carbs12oz: 6.6, fat12oz: 0 },
+  { pattern: /\bbudweiser\b/i, canonicalName: 'Budweiser', calories12oz: 145, protein12oz: 1.3, carbs12oz: 10.6, fat12oz: 0 },
+  { pattern: /\bbusch\s+light\b/i, canonicalName: 'Busch Light', calories12oz: 95, protein12oz: 0.7, carbs12oz: 3.2, fat12oz: 0 },
+  { pattern: /\bbusch\b/i, canonicalName: 'Busch Beer', calories12oz: 114, protein12oz: 0.9, carbs12oz: 6.9, fat12oz: 0 },
+  { pattern: /\bmodelo\s+especial\b/i, canonicalName: 'Modelo Especial', calories12oz: 143, protein12oz: 1.1, carbs12oz: 13.6, fat12oz: 0 },
+  { pattern: /\bmodelo\s+negra\b|\bnegra\s+modelo\b/i, canonicalName: 'Modelo Negra', calories12oz: 173, protein12oz: 1.5, carbs12oz: 15.8, fat12oz: 0 },
+  { pattern: /\bmodelo\s+oro\b/i, canonicalName: 'Modelo Oro', calories12oz: 90, protein12oz: 0.6, carbs12oz: 3.0, fat12oz: 0 },
+  { pattern: /\bcorona\s+premier\b/i, canonicalName: 'Corona Premier', calories12oz: 90, protein12oz: 0.7, carbs12oz: 2.6, fat12oz: 0 },
+  { pattern: /\bcorona\s+light\b/i, canonicalName: 'Corona Light', calories12oz: 99, protein12oz: 0.8, carbs12oz: 5.0, fat12oz: 0 },
+  { pattern: /\bcorona\b/i, canonicalName: 'Corona Extra', calories12oz: 148, protein12oz: 1.2, carbs12oz: 13.9, fat12oz: 0 },
+  { pattern: /\bheineken\s+silver\b/i, canonicalName: 'Heineken Silver', calories12oz: 95, protein12oz: 0.6, carbs12oz: 3.2, fat12oz: 0 },
+  { pattern: /\bheineken\s+0\.?0\b/i, canonicalName: 'Heineken 0.0', calories12oz: 69, protein12oz: 0, carbs12oz: 16.0, fat12oz: 0 },
+  { pattern: /\bheineken\b/i, canonicalName: 'Heineken', calories12oz: 142, protein12oz: 1.5, carbs12oz: 11.0, fat12oz: 0 },
+  { pattern: /\bstella\s+artois\b/i, canonicalName: 'Stella Artois', calories12oz: 141, protein12oz: 1.2, carbs12oz: 10.9, fat12oz: 0 },
+  { pattern: /\bguinness\b/i, canonicalName: 'Guinness Draught', calories12oz: 125, protein12oz: 1.0, carbs12oz: 9.9, fat12oz: 0 },
+  { pattern: /\bblue\s+moon\b/i, canonicalName: 'Blue Moon Belgian White', calories12oz: 168, protein12oz: 1.9, carbs12oz: 13.9, fat12oz: 0 },
+  { pattern: /\byuengling\s+flight\b/i, canonicalName: 'Yuengling Flight', calories12oz: 95, protein12oz: 0.6, carbs12oz: 2.6, fat12oz: 0 },
+  { pattern: /\byuengling\s+light\b/i, canonicalName: 'Yuengling Light Lager', calories12oz: 99, protein12oz: 0.9, carbs12oz: 8.5, fat12oz: 0 },
+  { pattern: /\byuengling\b/i, canonicalName: 'Yuengling Traditional Lager', calories12oz: 141, protein12oz: 1.1, carbs12oz: 12.0, fat12oz: 0 },
+  { pattern: /\bpabst|\bpbr\b/i, canonicalName: 'Pabst Blue Ribbon', calories12oz: 144, protein12oz: 1.0, carbs12oz: 12.0, fat12oz: 0 },
+  { pattern: /\bdos\s+equis\b/i, canonicalName: 'Dos Equis Lager', calories12oz: 131, protein12oz: 1.0, carbs12oz: 11.0, fat12oz: 0 },
+  { pattern: /\bpacifico\b/i, canonicalName: 'Pacifico Clara', calories12oz: 143, protein12oz: 1.2, carbs12oz: 13.2, fat12oz: 0 },
+  { pattern: /\bwhite\s+claw\b|\btruly\s+hard\b|\bhigh\s+noon\b|\btopo\s+chico\s+hard\b/i, calories12oz: 100, protein12oz: 0, carbs12oz: 2.0, fat12oz: 0 },
+  { pattern: /\bhazy\s+ipa\b|\bimperial\s+ipa\b|\bdouble\s+ipa\b/i, calories12oz: 220, protein12oz: 2.0, carbs12oz: 18.0, fat12oz: 0 },
+  { pattern: /\bipa\b|\bindia\s+pale\s+ale\b/i, calories12oz: 190, protein12oz: 1.6, carbs12oz: 15.0, fat12oz: 0 },
+  { pattern: /\blight\s+beer\b|\blight\s+lager\b/i, calories12oz: 103, protein12oz: 0.9, carbs12oz: 5.8, fat12oz: 0 },
+];
+
+export function hydrateKnownBeverageStub(stub: BarcodeProduct): BarcodeProduct | null {
+  const isUnscaled100g = stub.servingSizeLabel === '100 g' || stub.servingSizeLabel === '100 mL';
+  if (!stub.missingNutrition && !isUnscaled100g) return stub;
+  const combined = `${stub.brand ?? ''} ${stub.name}`.trim();
+  if (!combined || combined.startsWith('Packaged Food (')) return null;
+
+  for (const spec of KNOWN_BREWER_SPECS_12OZ) {
+    if (spec.pattern.test(combined)) {
+      const servingMl =
+        stub.servingGrams && stub.servingGrams >= 180 && stub.servingGrams <= 1000
+          ? stub.servingGrams
+          : 355;
+      const ratio = servingMl / 355;
+      const perServing = {
+        calories: Math.round(spec.calories12oz * ratio),
+        protein: round1(spec.protein12oz * ratio),
+        carbs: round1(spec.carbs12oz * ratio),
+        fat: round1(spec.fat12oz * ratio),
+      };
+      const per100g = {
+        calories: round1((perServing.calories / servingMl) * 100),
+        protein: round1((perServing.protein / servingMl) * 100),
+        carbs: round1((perServing.carbs / servingMl) * 100),
+        fat: round1((perServing.fat / servingMl) * 100),
+      };
+      const ozLabel = Math.round((servingMl / 29.5735) * 10) / 10;
+      return {
+        ...stub,
+        name: spec.canonicalName ?? toCleanTitleCase(stub.name),
+        servingGrams: servingMl,
+        servingSizeLabel:
+          servingMl === 355
+            ? '1 can (12 fl oz / 355mL)'
+            : `1 container (${ozLabel} fl oz / ${servingMl}mL)`,
+        perServing,
+        per100g,
+        missingNutrition: false,
+      };
+    }
+  }
   return null;
 }
 
@@ -610,7 +707,7 @@ async function lookupOpenFoodFactsBarcode(
   for (const candidate of orderedCandidates) {
     const url = `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(
       candidate
-    )}.json?fields=product_name,product_name_en,generic_name,generic_name_en,brands,nutrition_data_per,serving_size,serving_quantity,product_quantity,product_quantity_unit,nutriments`;
+    )}.json?fields=product_name,product_name_en,generic_name,generic_name_en,brands,categories_tags,quantity,nutrition_data_per,serving_size,serving_quantity,product_quantity,product_quantity_unit,nutriments`;
 
     const res = await fetch(url, { signal });
     if (res.status === 404 || !res.ok) {
@@ -625,6 +722,8 @@ async function lookupOpenFoodFactsBarcode(
         generic_name?: string;
         generic_name_en?: string;
         brands?: string;
+        categories_tags?: string[];
+        quantity?: string;
         nutrition_data_per?: string;
         serving_size?: string;
         serving_quantity?: number | string;
@@ -641,25 +740,37 @@ async function lookupOpenFoodFactsBarcode(
     const p = data.product;
     const nutr = p.nutriments ?? {};
     const dataPerServing = String(p.nutrition_data_per || '').toLowerCase() === 'serving';
+    const catTags = Array.isArray(p.categories_tags) ? p.categories_tags.join(' ') : '';
+    const isBeverageOrBeer =
+      /\b(beers?|lagers?|ales?|stouts?|ciders?|seltzers?|alcoholic-beverages|beverages|sodas|waters|energy-drinks)\b/i.test(
+        `${catTags} ${p.product_name || ''} ${p.generic_name || ''}`
+      );
 
     const parsedServingQty = toNum(p.serving_quantity);
     const labelServingGrams = p.serving_size ? parseServingGramsFromLabel(p.serving_size) : null;
+    const qtySingleGrams = p.quantity ? parseServingGramsFromLabel(p.quantity) : null;
     const parsedProdQty = toNum(p.product_quantity);
     let servingGrams: number | null =
       parsedServingQty > 0
         ? round1(parsedServingQty)
         : labelServingGrams !== null
           ? labelServingGrams
-          : dataPerServing && parsedProdQty > 0 && parsedProdQty <= 1000
-            ? round1(parsedProdQty)
-            : null;
+          : qtySingleGrams !== null && qtySingleGrams >= 150 && qtySingleGrams <= 1000
+            ? qtySingleGrams
+            : dataPerServing && parsedProdQty > 0 && parsedProdQty <= 1000
+              ? round1(parsedProdQty)
+              : isBeverageOrBeer
+                ? 355
+                : null;
 
     const e100 = readOffEnergyKcal(nutr, '_100g', !dataPerServing);
     const p100 = readOffMacroGrams(nutr, 'proteins', '_100g', !dataPerServing);
     const c100 = readOffMacroGrams(nutr, 'carbohydrates', '_100g', !dataPerServing);
     const f100 = readOffMacroGrams(nutr, 'fat', '_100g', !dataPerServing);
+    const abv = toNum(nutr['alcohol_100g'] ?? nutr['alcohol_value'] ?? nutr['alcohol']);
+    const alcoholKcalPer100Ml = abv > 0 && abv <= 80 ? abv * 0.789 * 7 : 0;
 
-    const hasAny100 = e100.has || p100.has || c100.has || f100.has;
+    const hasAny100 = e100.has || p100.has || c100.has || f100.has || alcoholKcalPer100Ml > 0;
 
     const allowServBare = dataPerServing || !hasAny100;
     const eServ = readOffEnergyKcal(nutr, '_serving', allowServBare);
@@ -682,8 +793,13 @@ async function lookupOpenFoodFactsBarcode(
         : factor !== null && e100.has
           ? Math.round(e100.kcal * factor)
           : 0;
-      if (!eServ.has && !(factor !== null && e100.has) && (servProt > 0 || servCarbs > 0 || servFat > 0)) {
-        servCal = Math.round(servProt * 4 + servCarbs * 4 + servFat * 9);
+      if (
+        !eServ.has &&
+        !(factor !== null && e100.has) &&
+        (servProt > 0 || servCarbs > 0 || servFat > 0 || alcoholKcalPer100Ml > 0)
+      ) {
+        const alcServKcal = factor !== null ? alcoholKcalPer100Ml * factor : alcoholKcalPer100Ml;
+        servCal = Math.round(servProt * 4 + servCarbs * 4 + servFat * 9 + alcServKcal);
       }
 
       perServing = {
@@ -751,9 +867,14 @@ async function lookupOpenFoodFactsBarcode(
     const name = rawName || `Packaged Food (${barcode})`;
     const brand = (p.brands || '').trim() || undefined;
     const servingSizeLabel =
-      (p.serving_size || '').trim() || (servingGrams ? `${servingGrams} g` : '1 serving');
+      (p.serving_size || '').trim() ||
+      (isBeverageOrBeer && servingGrams === 355
+        ? '1 can (12 fl oz / 355mL)'
+        : servingGrams
+          ? `${servingGrams} ${isBeverageOrBeer ? 'mL' : 'g'}`
+          : '1 serving');
 
-    const built: BarcodeProduct = {
+    let built: BarcodeProduct = {
       barcode,
       name,
       brand,
@@ -765,7 +886,14 @@ async function lookupOpenFoodFactsBarcode(
       missingNutrition,
     };
 
-    if (!missingNutrition) {
+    if (built.missingNutrition || (!p.serving_size && built.servingGrams === 100)) {
+      const hydrated = hydrateKnownBeverageStub(built);
+      if (hydrated) {
+        built = hydrated;
+      }
+    }
+
+    if (!built.missingNutrition) {
       return built;
     }
     if (!bestStub || (rawName && bestStub.name.startsWith('Packaged Food ('))) {
@@ -807,16 +935,17 @@ async function lookupBarcodeWithGeminiSearch(
         }${partialHint.name}".`
       : '';
 
-  const prompt = `Look up retail food barcode UPC/EAN "${barcode}" (variants: ${variants.join(
+  const prompt = `Look up retail food or beverage barcode UPC/EAN "${barcode}" (variants: ${variants.join(
     ', '
-  )}) using Google Search and extract its official Nutrition Facts per 1 serving.${hintText}
+  )}) using Google Search and return its nutrition facts per 1 single container/serving.${hintText}
 
 Rules:
-- Set "found": true ONLY if search results clearly identify this barcode (or exact hinted product) and its nutrition facts. Never invent an unrelated product.
-- Return per-1-serving values matching the package Nutrition Facts panel.
-- Include the gram or mL weight in servingSizeLabel when available (e.g. "1 cup (240mL)" or "1 bar (60g)") and numeric servingGrams (e.g. 240 or 60, or null if unknown).
+- Set "found": true if search results identify this barcode (or exact hinted product). Never invent an unrelated product.
+- For packaged foods, return values matching the 1-serving Nutrition Facts panel.
+- For beer, hard seltzer, wine, cider, or spirits (which often omit FDA Nutrition Facts panels), look up official brewer/manufacturer specs per 1 single can/bottle/glass (e.g. 12 fl oz / 355mL can or 16 fl oz / 473mL tallboy); if only ABV% and style are published, calculate accurate brewer calories, carbs, and protein for that exact beverage style, ABV, and container size.
+- Include the gram or mL weight in servingSizeLabel when available (e.g. "1 can (355mL)" or "1 bar (60g)") and numeric servingGrams (e.g. 355 or 60, or null if unknown).
 - Respond with ONLY a single raw JSON object (no markdown, no explanation):
-{"found":true,"name":"Product Name","brand":"Brand Name","servingSizeLabel":"1 serving (50g)","servingGrams":50,"calories":180,"protein":15,"carbs":18,"fat":5}`;
+{"found":true,"name":"Product Name","brand":"Brand Name","servingSizeLabel":"1 can (355mL)","servingGrams":355,"calories":143,"protein":1.1,"carbs":13.6,"fat":0}`;
 
   for (let i = 0; i < GEMINI_SEARCH_MODELS.length; i++) {
     const modelName = GEMINI_SEARCH_MODELS[i];
@@ -861,7 +990,7 @@ Rules:
       const parsed = extractFirstJsonObject(combinedText);
       if (!parsed) continue;
       if (parsed.found !== true) {
-        return null;
+        continue;
       }
 
       const prodName = String(parsed.name || '').trim();
@@ -1425,7 +1554,7 @@ export async function extractNutritionLabelFromPhoto(
               role: 'user',
               parts: [
                 {
-                  text: `Read the 1-serving Nutrition Facts panel from this food package photo.${hintClause} Extract the food/product name (if visible on the package, otherwise use the hint or a concise description), the household serving size label (e.g. "2 slices" or "1 bar"), the gram or mL weight per 1 serving (or 0 if not listed), and exact per-1-serving Calories, Total Carbohydrate (g), Total Fat (g), and Protein (g).`,
+                  text: `Read the 1-serving Nutrition Facts panel OR front-of-package beverage/alcohol label from this photo.${hintClause} If a Nutrition Facts panel is visible, extract exact 1-serving Calories, Total Carbohydrate (g), Total Fat (g), Protein (g), household serving label, and gram/mL weight. If this is a beer, hard seltzer, wine, or beverage can/bottle without a Nutrition Facts panel, identify the brand/style, container volume (e.g. 12 fl oz = 355 mL or 16 fl oz = 473 mL), and ABV%, and return accurate brewer/USDA 1-container nutrition values.`,
                 },
                 {
                   inline_data: {

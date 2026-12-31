@@ -9,6 +9,7 @@ import {
   buildCustomBarcodeProduct,
   expandBarcodeVariants,
   hasValidGtinCheckDigit,
+  hydrateKnownBeverageStub,
   isValidRetailBarcode,
   parseServingGramsFromLabel,
 } from '../src/services/nutrition.ts';
@@ -66,6 +67,26 @@ describe('Barcode validation, UPC-E expansion & serving gram parsing', () => {
     assert.equal(prod.servingGrams, 414);
     assert.equal(prod.perServing?.protein, 42);
     assert.equal(prod.per100g.protein, 10.1);
+  });
+
+  it('hydrates TTB beer/seltzer stubs and parses multi-pack oz strings cleanly', () => {
+    assert.equal(parseServingGramsFromLabel('24 12 fl oz cans'), 354.9);
+    assert.equal(parseServingGramsFromLabel('12/12oz'), 354.9);
+
+    const budLight = hydrateKnownBeverageStub({
+      barcode: '018200530470',
+      name: 'bud light',
+      servingSizeLabel: '1 can (12 fl oz / 355mL)',
+      servingGrams: 355,
+      per100g: { calories: 0, protein: 0, carbs: 0, fat: 0 },
+      perServing: { calories: 0, protein: 0, carbs: 0, fat: 0 },
+      missingNutrition: true,
+    });
+    assert.ok(budLight);
+    assert.equal(budLight.missingNutrition, false);
+    assert.equal(budLight.name, 'Bud Light');
+    assert.equal(budLight.perServing?.calories, 110);
+    assert.equal(budLight.perServing?.carbs, 6.6);
   });
 });
 
