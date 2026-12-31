@@ -1,9 +1,10 @@
-import React, { Suspense, useEffect, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Barcode,
   Bookmark,
   Camera,
   Check,
+  Clock,
   ImagePlus,
   KeyRound,
   Loader2,
@@ -33,6 +34,7 @@ import type {
 import { useModalBackHandler } from '../utils/backStack';
 import { triggerHaptic } from '../utils/feedback';
 import { BarcodePortionModal, type ScannedMealItem } from './BarcodePortionModal';
+import { ErrorBoundary } from './ErrorBoundary';
 
 const LazyBarcodeScannerModal = React.lazy(() =>
   import('./BarcodeScannerModal').then((m) => ({ default: m.BarcodeScannerModal }))
@@ -48,6 +50,7 @@ interface AddMealSheetProps {
   targetDate: string;
   editingEntry: NutritionLogEntry | null;
   savedMeals: SavedMeal[];
+  nutritionHistory?: NutritionLogEntry[];
   geminiApiKey: string;
   soundEnabled?: boolean;
   hapticsEnabled: boolean;
@@ -88,6 +91,7 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
   targetDate,
   editingEntry,
   savedMeals,
+  nutritionHistory = [],
   geminiApiKey,
   soundEnabled = true,
   hapticsEnabled,
@@ -135,18 +139,148 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
 
   const [isBusy, setIsBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const wasEditingRef = useRef(false);
+  const [showFoodSuggestions, setShowFoodSuggestions] = useState(false);
 
   useModalBackHandler(open && !showScanner && !portionPrompt, onClose);
 
+  // Build auto-indexed Frequent & Recent Foods from past meal logs + saved meals
+  const indexedRecentFoods = useMemo(() => {
+    const savedNames = new Set(savedMeals.map((m) => m.name.trim().toLowerCase()));
+    const byKey = new Map<
+      string,
+      {
+        key: string;
+        name: string;
+        meal: MealCategory;
+        calories: number;
+        protein: number;
+        carbs: number;
+        fat: number;
+        servingLabel: string;
+        notes: string;
+        count: number;
+        lastDate: string;
+      }
+    >();
+
+    for (const entry of nutritionHistory) {
+      const p = entry.payload;
+      const clean = p.name.trim();
+      const key = clean.toLowerCase();
+      if (!key || key.startsWith('quick add')) continue;
+      const existing = byKey.get(key);
+      if (!existing) {
+        byKey.set(key, {
+          key,
+          name: clean,
+          meal: p.meal,
+          calories: p.calories,
+          protein: p.protein,
+          carbs: p.carbs,
+          fat: p.fat,
+          servingLabel: p.servingLabel || '1 serving',
+          notes: p.notes || '',
+          count: 1,
+          lastDate: p.date,
+        });
+      } else {
+        existing.count += 1;
+        if (p.date >= existing.lastDate) {
+          existing.lastDate = p.date;
+          existing.calories = p.calories;
+          existing.protein = p.protein;
+          existing.carbs = p.carbs;
+          existing.fat = p.fat;
+          existing.servingLabel = p.servingLabel || existing.servingLabel;
+        }
+      }
+    }
+
+    const allSorted = Array.from(byKey.values()).sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      return b.lastDate.localeCompare(a.lastDate);
+    });
+
+    return {
+      all: allSorted,
+      unsavedOnly: allSorted.filter((item) => !savedNames.has(item.key)).slice(0, 10),
+    };
+  }, [nutritionHistory, savedMeals]);
+
+  const matchingFoodSuggestions = useMemo(() => {
+    if (editingEntry || scannedList.length > 0) return [];
+    const q = name.trim().toLowerCase();
+    if (q.length < 2) return [];
+
+    const results: Array<{
+      id: string;
+      name: string;
+      meal: MealCategory;
+      calories: number;
+      protein: number;
+      carbs: number;
+      fat: number;
+      servingLabel: string;
+      notes: string;
+      badge: string;
+    }> = [];
+    const seen = new Set<string>();
+
+    for (const s of savedMeals) {
+      const k = s.name.trim().toLowerCase();
+      if (k.includes(q) && k !== q && !seen.has(k)) {
+        seen.add(k);
+        results.push({
+          id: `saved-${s.id}`,
+          name: s.name,
+          meal: s.meal,
+          calories: s.calories,
+          protein: s.protein,
+          carbs: s.carbs,
+          fat: s.fat,
+          servingLabel: s.servingLabel,
+          notes: s.notes,
+          badge: 'Saved',
+        });
+      }
+    }
+
+    for (const r of indexedRecentFoods.all) {
+      if (r.key.includes(q) && r.key !== q && !seen.has(r.key)) {
+        seen.add(r.key);
+        results.push({
+          id: `recent-${r.key}`,
+          name: r.name,
+          meal: r.meal,
+          calories: r.calories,
+          protein: r.protein,
+          carbs: r.carbs,
+          fat: r.fat,
+          servingLabel: r.servingLabel,
+          notes: r.notes,
+          badge: r.count > 1 ? `${r.count}× logged` : 'Recent',
+        });
+      }
+      if (results.length >= 6) break;
+    }
+
+    return results.slice(0, 6);
+  }, [editingEntry, indexedRecentFoods.all, name, savedMeals, scannedList.length]);
+
+  // Reset transient state cleanly on every fresh open so cancelled drafts never leak
   useEffect(() => {
     if (open) {
       setErrorMsg(null);
       setSaveToMemory(false);
       setPortionPrompt(null);
+      setShowFoodSuggestions(false);
+      setPhotoPreview(null);
+      setPhotoData(null);
+      setPhotoHint('');
+      setMealDescription('');
+      setBarcodeInput('');
 
       if (editingEntry) {
-        wasEditingRef.current = true;
         const p = editingEntry.payload;
         setMode('manual');
         setSource(p.source);
@@ -160,31 +294,29 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
         setNotes(p.notes);
         setScannedList([]);
         setHasCustomListLabel(false);
+        setConfidence(null);
         setShowScanner(false);
       } else {
-        if (wasEditingRef.current) {
-          wasEditingRef.current = false;
-          setName('');
-          setCalories(0);
-          setProtein(0);
-          setCarbs(0);
-          setFat(0);
-          setServingLabel('1 serving');
-          setNotes('');
-          setScannedList([]);
-          setHasCustomListLabel(false);
-          setConfidence(null);
-        }
+        setName('');
+        setCalories(0);
+        setProtein(0);
+        setCarbs(0);
+        setFat(0);
+        setServingLabel('1 serving');
+        setNotes('');
+        setScannedList([]);
+        setHasCustomListLabel(false);
+        setConfidence(null);
         setMode(initialMode);
         setSource(initialMode === 'saved' ? 'saved' : initialMode);
         setMeal(getDefaultMealByHour());
-        setShowScanner(initialMode === 'barcode' && scannedList.length === 0);
+        setShowScanner(initialMode === 'barcode');
       }
     } else {
       setShowScanner(false);
       setPortionPrompt(null);
+      setShowFoodSuggestions(false);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialMode, editingEntry]);
 
   // Keep combined meal totals, portion summary, notes, and default meal label synced with scannedList
@@ -451,9 +583,12 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
     onClose();
   };
 
+  const canQuickLogMacros =
+    !editingEntry && mode === 'manual' && !name.trim() && (calories > 0 || protein > 0);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanName = name.trim();
+    const cleanName = name.trim() || (canQuickLogMacros ? `Quick Add (${meal})` : '');
     if (!cleanName) return;
 
     const cleanCal = Math.max(0, Math.round(calories));
@@ -463,7 +598,7 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
     const cleanServing = servingLabel.trim() || '1 serving';
     const cleanNotes = notes.trim();
 
-    if (saveToMemory) {
+    if (saveToMemory && name.trim()) {
       onSaveMeal({
         name: cleanName,
         meal,
@@ -510,8 +645,8 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
     { id: 'saved', label: 'Saved', icon: <Bookmark className="h-4 w-4" /> },
   ];
 
-  const isPromptItemBookmarked = portionPrompt
-    ? savedMeals.some((m) => {
+  const matchedPromptSavedMeal = portionPrompt
+    ? savedMeals.find((m) => {
         const candidateName =
           portionPrompt.existingItem?.name ||
           (portionPrompt.initialProduct
@@ -525,8 +660,9 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
         return Boolean(
           candidateName && m.name.trim().toLowerCase() === candidateName.trim().toLowerCase()
         );
-      })
-    : false;
+      }) ?? null
+    : null;
+  const isPromptItemBookmarked = Boolean(matchedPromptSavedMeal);
 
   return (
     <>
@@ -726,6 +862,111 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                       </div>
                     );
                   })
+                )}
+
+                {/* Frequent & Recent Foods Auto-Indexed from Past Logs */}
+                {indexedRecentFoods.unsavedOnly.length > 0 && (
+                  <div className="space-y-2 pt-2">
+                    <div className="flex items-center gap-1.5">
+                      <Clock className="h-3.5 w-3.5 text-sky-400" />
+                      <span className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-400">
+                        Recent &amp; Frequent Foods
+                      </span>
+                    </div>
+
+                    {indexedRecentFoods.unsavedOnly.map((item) => {
+                      const multKey = `rec-${item.key}`;
+                      const mult = savedMultipliers[multKey] ?? 1;
+                      return (
+                        <div
+                          key={multKey}
+                          className="space-y-2 rounded-2xl border border-zinc-800/80 bg-zinc-950/65 p-3"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[10px] font-bold text-zinc-300">
+                                  {item.meal}
+                                </span>
+                                <span className="text-[10px] font-semibold text-sky-300/90">
+                                  {item.count > 1 ? `Logged ${item.count}×` : item.lastDate}
+                                </span>
+                              </div>
+                              <p className="mt-1 truncate text-sm font-bold text-white">
+                                {item.name}
+                              </p>
+                              <p className="mt-0.5 text-xs font-bold tabular-nums text-zinc-400">
+                                {Math.round(item.calories * mult)} kcal ·{' '}
+                                <span className="text-emerald-300">
+                                  {round1(item.protein * mult)}g P
+                                </span>{' '}
+                                ·{' '}
+                                <span className="text-sky-300">
+                                  {round1(item.carbs * mult)}g C
+                                </span>{' '}
+                                ·{' '}
+                                <span className="text-amber-300">
+                                  {round1(item.fat * mult)}g F
+                                </span>
+                              </p>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                triggerHaptic(12, hapticsEnabled);
+                                onLogMeal({
+                                  type: 'nutrition',
+                                  date: targetDate || getTodayISO(),
+                                  time: getCurrentTimeLabel(),
+                                  meal: item.meal,
+                                  name: item.name,
+                                  calories: Math.round(item.calories * mult),
+                                  protein: round1(item.protein * mult),
+                                  carbs: round1(item.carbs * mult),
+                                  fat: round1(item.fat * mult),
+                                  servingLabel:
+                                    mult !== 1
+                                      ? `${mult} × ${item.servingLabel}`
+                                      : item.servingLabel,
+                                  source: 'saved',
+                                  notes: item.notes,
+                                });
+                                onClose();
+                              }}
+                              className="flex min-h-[40px] shrink-0 items-center gap-1 rounded-xl bg-emerald-500 px-3 text-xs font-extrabold text-zinc-950 active:scale-95"
+                            >
+                              <Plus className="h-4 w-4" strokeWidth={3} />
+                              <span>Add</span>
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-4 gap-1.5">
+                            {SAVED_MULTIPLIERS.map((m) => {
+                              const active = mult === m;
+                              return (
+                                <button
+                                  key={m}
+                                  type="button"
+                                  onClick={() => {
+                                    triggerHaptic(6, hapticsEnabled);
+                                    setSavedMultipliers((prev) => ({ ...prev, [multKey]: m }));
+                                  }}
+                                  className={`rounded-lg py-1 text-[11px] font-extrabold tabular-nums transition ${
+                                    active
+                                      ? 'border border-emerald-500/50 bg-emerald-500/20 text-emerald-300'
+                                      : 'border border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+                                  }`}
+                                >
+                                  {m === 0.5 ? '½× Portion' : `${m}× Portion`}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
             )}
@@ -1099,20 +1340,60 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                     <input
                       id="food-name"
                       type="text"
+                      autoComplete="off"
                       value={name}
+                      onFocus={() => setShowFoodSuggestions(true)}
                       onChange={(e) => {
                         if (scannedList.length > 0) {
                           setHasCustomListLabel(e.target.value.trim().length > 0);
                         }
                         setName(e.target.value);
+                        setShowFoodSuggestions(true);
                       }}
                       placeholder={
                         scannedList.length > 0
                           ? 'Label this meal (e.g. Breakfast Sandwich)'
-                          : 'e.g. Grilled Chicken Bowl'
+                          : mode === 'manual'
+                            ? 'Search recent food or leave blank for Quick Add...'
+                            : 'e.g. Grilled Chicken Bowl'
                       }
                       className="min-h-[46px] w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 text-sm font-semibold text-white placeholder:font-normal placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
                     />
+
+                    {/* Instant Recent/Saved Food Autocomplete */}
+                    {showFoodSuggestions && matchingFoodSuggestions.length > 0 && (
+                      <div className="mt-1.5 max-h-44 overflow-y-auto rounded-xl border border-zinc-700/90 bg-zinc-950 p-1 shadow-xl">
+                        {matchingFoodSuggestions.map((sug) => (
+                          <button
+                            key={sug.id}
+                            type="button"
+                            onClick={() => {
+                              triggerHaptic(10, hapticsEnabled);
+                              setName(sug.name);
+                              setMeal(sug.meal);
+                              setCalories(sug.calories);
+                              setProtein(sug.protein);
+                              setCarbs(sug.carbs);
+                              setFat(sug.fat);
+                              setServingLabel(sug.servingLabel || '1 serving');
+                              setNotes(sug.notes || '');
+                              setShowFoodSuggestions(false);
+                            }}
+                            className="flex min-h-[42px] w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition hover:bg-zinc-800"
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate font-bold text-white">{sug.name}</p>
+                              <p className="text-[10px] text-zinc-400">
+                                {sug.calories} kcal · {sug.protein}g P · {sug.servingLabel}
+                              </p>
+                            </div>
+                            <span className="shrink-0 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[9px] font-bold text-emerald-300">
+                              {sug.badge}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   {/* Calories + Protein + Carbs + Fat Grid */}
@@ -1280,7 +1561,7 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
 
                   <button
                     type="submit"
-                    disabled={!name.trim() || isBusy}
+                    disabled={(!name.trim() && !canQuickLogMacros) || isBusy}
                     className={`${
                       editingEntry ? '' : 'col-span-2'
                     } flex min-h-[54px] items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-base font-extrabold text-zinc-950 shadow-md shadow-emerald-500/20 transition hover:bg-emerald-400 active:scale-[0.98] disabled:bg-zinc-800 disabled:text-zinc-500 disabled:shadow-none`}
@@ -1289,9 +1570,11 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                     <span>
                       {editingEntry
                         ? 'Save Changes'
-                        : scannedList.length > 1
-                          ? 'Log Meal'
-                          : 'Log Food'}
+                        : canQuickLogMacros
+                          ? 'Quick Log Macros'
+                          : scannedList.length > 1
+                            ? 'Log Meal'
+                            : 'Log Food'}
                     </span>
                   </button>
                 </div>
@@ -1301,18 +1584,23 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
         </div>
       </div>
 
-      {/* Single-Item Barcode Camera Modal */}
+      {/* Single-Item Barcode Camera Modal (Wrapped in ErrorBoundary for offline safety) */}
       {showScanner && (
-        <Suspense fallback={null}>
-          <LazyBarcodeScannerModal
-            open={showScanner}
-            geminiApiKey={geminiApiKey}
-            soundEnabled={soundEnabled}
-            hapticsEnabled={hapticsEnabled}
-            onClose={() => setShowScanner(false)}
-            onDetected={(code) => void handleLookupBarcode(code)}
-          />
-        </Suspense>
+        <ErrorBoundary
+          fallbackMode="modal"
+          onDismissModal={() => setShowScanner(false)}
+        >
+          <Suspense fallback={null}>
+            <LazyBarcodeScannerModal
+              open={showScanner}
+              geminiApiKey={geminiApiKey}
+              soundEnabled={soundEnabled}
+              hapticsEnabled={hapticsEnabled}
+              onClose={() => setShowScanner(false)}
+              onDetected={(code) => void handleLookupBarcode(code)}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {/* Per-Food Servings / Grams Portion Popup */}
@@ -1338,16 +1626,20 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
             setPortionPrompt(null);
           }}
           onToggleBookmark={(snap) => {
-            onSaveMeal({
-              name: snap.name,
-              meal,
-              calories: snap.calories,
-              protein: snap.protein,
-              carbs: snap.carbs,
-              fat: snap.fat,
-              servingLabel: snap.servingLabel,
-              notes: `Barcode ${portionPrompt.barcode}`,
-            });
+            if (matchedPromptSavedMeal) {
+              onDeleteSavedMeal(matchedPromptSavedMeal.id);
+            } else {
+              onSaveMeal({
+                name: snap.name,
+                meal,
+                calories: snap.calories,
+                protein: snap.protein,
+                carbs: snap.carbs,
+                fat: snap.fat,
+                servingLabel: snap.servingLabel,
+                notes: `Barcode ${portionPrompt.barcode}`,
+              });
+            }
           }}
           onSaveCustomBarcode={onSaveCustomBarcode}
           onConfirm={handleConfirmPortionItem}

@@ -1,3 +1,5 @@
+export type WeightUnit = 'lb' | 'kg';
+
 export interface QueueItem {
   row?: number;
   id: string;
@@ -8,6 +10,45 @@ export interface QueueItem {
   reps: number;
   weight: number;
   notes?: string;
+}
+
+export interface CompletedSetRecord {
+  weight: number;
+  reps: number;
+  isWarmup?: boolean;
+}
+
+export interface QueueCardDraft {
+  weight: number;
+  reps: number;
+  sets: number;
+  unit: WeightUnit;
+  rir: string;
+  notes: string;
+  completedSets: CompletedSetRecord[];
+  updatedAt: string;
+}
+
+export interface ExercisePreference {
+  restSeconds?: number;
+  unit?: WeightUnit;
+}
+
+export interface WorkoutTemplateItem {
+  muscleGroup: string;
+  exercise: string;
+  sets: number;
+  reps: number;
+  weight: number;
+  notes?: string;
+}
+
+export interface WorkoutTemplate {
+  id: string;
+  name: string;
+  isBuiltIn?: boolean;
+  createdAt: string;
+  items: WorkoutTemplateItem[];
 }
 
 export interface SheetMultiDayHistory {
@@ -56,7 +97,6 @@ export interface SheetMultiDayHistory {
     activity: string;
     durationMinutes: number;
     caloriesBurned: number;
-    countInBudget: boolean;
     source: string;
     notes?: string;
   }>;
@@ -127,7 +167,6 @@ export interface WeeklyStatsData {
     activity: string;
     durationMinutes: number;
     caloriesBurned: number;
-    countInBudget: boolean;
     source: string;
   }>;
 }
@@ -279,7 +318,6 @@ export interface ActivityBurnPayload {
   intensity: ActivityIntensity;
   caloriesBurned: number;
   weightUsed: number;
-  countInBudget: boolean;
   source: 'manual' | 'ai';
   notes: string;
 }
@@ -358,6 +396,11 @@ export interface SyncLibraryPayload {
   };
 }
 
+export interface SyncActiveQueuePayload {
+  type: 'sync_queue';
+  queue: QueueItem[];
+}
+
 export type MiscSyncPayload =
   | WeightLogPayload
   | StepsLogPayload
@@ -367,7 +410,8 @@ export type MiscSyncPayload =
   | ActivityDeletePayload
   | SetUpdatePayload
   | SetDeletePayload
-  | SyncLibraryPayload;
+  | SyncLibraryPayload
+  | SyncActiveQueuePayload;
 
 export interface OfflineMiscEntry {
   id: string;
@@ -377,12 +421,13 @@ export interface OfflineMiscEntry {
 }
 
 export interface LiftLogBackupData {
-  version: 1 | 2;
+  version: 1 | 2 | 3;
   exportedAt: string;
   savedMeals: SavedMeal[];
   customBarcodes: Record<string, BarcodeProduct>;
   calorieTarget?: number;
   proteinTarget?: number;
+  defaultBodyWeightLb?: number;
   defaultRestSeconds?: number;
   soundEnabled?: boolean;
   hapticsEnabled?: boolean;
@@ -391,6 +436,8 @@ export interface LiftLogBackupData {
   weightLog?: WeightLogEntry[];
   stepsByDate?: Record<string, StepsLogEntry>;
   activityBurnLog?: ActivityBurnEntry[];
+  workoutTemplates?: WorkoutTemplate[];
+  exercisePrefs?: Record<string, ExercisePreference>;
 }
 
 export interface BarcodeProduct {
@@ -432,10 +479,12 @@ export interface AiNutritionEstimate {
 
 export interface AppSettings {
   apiUrl: string;
+  apiSecret?: string;
   geminiApiKey: string;
   usdaApiKey?: string;
   calorieTarget: number;
   proteinTarget: number;
+  defaultBodyWeightLb?: number;
   defaultRestSeconds: number;
   soundEnabled: boolean;
   hapticsEnabled: boolean;

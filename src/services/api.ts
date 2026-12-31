@@ -13,9 +13,11 @@ import type {
   SetDeletePayload,
   SetUpdatePayload,
   StepsLogPayload,
+  SyncActiveQueuePayload,
   SyncLibraryPayload,
   WeightLogPayload,
 } from '../types';
+import { loadSettings } from '../utils/storage';
 
 function normalizeQueueItem(raw: Partial<QueueItem>, index: number): QueueItem {
   const num = (val: unknown, fallback: number): number => {
@@ -42,7 +44,17 @@ function normalizeQueueItem(raw: Partial<QueueItem>, index: number): QueueItem {
   };
 }
 
-export async function fetchQueueAndExercises(apiUrl: string): Promise<QueueApiResponse> {
+function appendSecretQueryParam(url: string, apiSecret?: string): string {
+  const token = (apiSecret ?? loadSettings().apiSecret ?? '').trim();
+  if (!token) return url;
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}token=${encodeURIComponent(token)}`;
+}
+
+export async function fetchQueueAndExercises(
+  apiUrl: string,
+  options?: { apiSecret?: string }
+): Promise<QueueApiResponse> {
   const trimmed = apiUrl.trim();
   if (!trimmed) {
     return {
@@ -56,7 +68,8 @@ export async function fetchQueueAndExercises(apiUrl: string): Promise<QueueApiRe
   const timeout = window.setTimeout(() => controller.abort(), 15000);
 
   try {
-    const res = await fetch(trimmed, {
+    const requestUrl = appendSecretQueryParam(trimmed, options?.apiSecret);
+    const res = await fetch(requestUrl, {
       method: 'GET',
       redirect: 'follow',
       signal: controller.signal,
@@ -66,7 +79,14 @@ export async function fetchQueueAndExercises(apiUrl: string): Promise<QueueApiRe
       throw new Error(`HTTP ${res.status} while fetching queue`);
     }
 
-    const data = (await res.json()) as Partial<QueueApiResponse>;
+    const data = (await res.json()) as Partial<QueueApiResponse> & {
+      ok?: boolean;
+      error?: string;
+    };
+    if (data.ok === false && data.error) {
+      throw new Error(data.error);
+    }
+
     const queue = Array.isArray(data.queue)
       ? data.queue.map((item, idx) => normalizeQueueItem(item, idx))
       : [];
@@ -117,7 +137,8 @@ export async function fetchQueueAndExercises(apiUrl: string): Promise<QueueApiRe
 async function postAppsScriptJson(
   apiUrl: string,
   bodyObj: object,
-  actionLabel: string
+  actionLabel: string,
+  apiSecret?: string
 ): Promise<LogSetResponse> {
   const trimmed = apiUrl.trim();
   if (!trimmed) {
@@ -127,6 +148,8 @@ async function postAppsScriptJson(
 
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), 15000);
+  const token = (apiSecret ?? loadSettings().apiSecret ?? '').trim();
+  const payloadWithAuth = token ? { ...bodyObj, token } : bodyObj;
 
   try {
     // CRITICAL: text/plain;charset=utf-8 avoids CORS preflight with Google Apps Script Web Apps
@@ -135,7 +158,7 @@ async function postAppsScriptJson(
       headers: {
         'Content-Type': 'text/plain;charset=utf-8',
       },
-      body: JSON.stringify(bodyObj),
+      body: JSON.stringify(payloadWithAuth),
       redirect: 'follow',
       signal: controller.signal,
     });
@@ -231,6 +254,13 @@ export function postSyncLibrary(
   return postAppsScriptJson(apiUrl, payload, 'syncing saved meals and barcodes');
 }
 
+export function postSyncActiveQueue(
+  apiUrl: string,
+  payload: SyncActiveQueuePayload
+): Promise<LogSetResponse> {
+  return postAppsScriptJson(apiUrl, payload, 'syncing active workout queue');
+}
+
 export function postMiscSyncPayload(
   apiUrl: string,
   payload: MiscSyncPayload
@@ -254,5 +284,7 @@ export function postMiscSyncPayload(
       return postSetDelete(apiUrl, payload);
     case 'sync_library':
       return postSyncLibrary(apiUrl, payload);
+    case 'sync_queue':
+      return postSyncActiveQueue(apiUrl, payload);
   }
 }

@@ -38,7 +38,10 @@ public class LiftLogWidgetProvider extends AppWidgetProvider {
         }
 
         final Context appContext = context.getApplicationContext();
-        final boolean hasHc = HealthConnectStepsHelper.hasReadStepsPermission(appContext);
+        final boolean hasHc =
+            HealthConnectStepsHelper.hasReadStepsPermission(appContext) &&
+            (LiftLogNativePlugin.isAppForeground ||
+                HealthConnectStepsHelper.hasBackgroundReadPermission(appContext));
         final boolean hasHw =
             StepTracker.hasStepPermission(appContext) && StepTracker.hasStepSensor(appContext);
 
@@ -103,6 +106,24 @@ public class LiftLogWidgetProvider extends AppWidgetProvider {
         }
     }
 
+    private static PendingIntent buildQuickActionIntent(
+        Context context,
+        int requestCode,
+        String quickAction
+    ) {
+        Intent intent = new Intent(context, MainActivity.class);
+        intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        if (quickAction != null) {
+            intent.putExtra(MainActivity.EXTRA_WIDGET_ACTION, quickAction);
+        }
+        return PendingIntent.getActivity(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+    }
+
     private static void updateSingleWidget(
         Context context,
         AppWidgetManager appWidgetManager,
@@ -122,7 +143,7 @@ public class LiftLogWidgetProvider extends AppWidgetProvider {
         int protein = prefs.getInt("protein", 0);
         int proteinGoal = prefs.getInt("proteinGoal", 150);
         int steps = prefs.getInt("steps", 0);
-        float weightLb = prefs.getFloat("weightLb", 202.5f);
+        float weightLb = prefs.getFloat("weightLb", 180f);
         String weight = prefs.getString("weight", "—");
         String updatedAt = prefs.getString("updatedAt", "Tap to sync");
 
@@ -143,7 +164,7 @@ public class LiftLogWidgetProvider extends AppWidgetProvider {
         }
 
         boolean showEaten = prefs.getBoolean("showCaloriesEaten", false);
-        float safeWeightLb = (weightLb > 60f && weightLb < 500f) ? weightLb : 200f;
+        float safeWeightLb = (weightLb > 60f && weightLb < 500f) ? weightLb : 180f;
         int stepBurn = Math.round(Math.max(0, steps) * safeWeightLb * 0.00022f);
         if (rolledOver || prefs.contains("workoutBurn")) {
             calBurn = stepBurn + Math.max(0, workoutBurn);
@@ -174,15 +195,15 @@ public class LiftLogWidgetProvider extends AppWidgetProvider {
         views.setTextViewText(R.id.widget_steps_value, nf.format(steps) + " steps");
         views.setTextViewText(R.id.widget_weight_value, weight + (weight.equals("—") ? "" : " lb"));
 
-        Intent launchIntent = new Intent(context, MainActivity.class);
-        launchIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        PendingIntent pendingIntent = PendingIntent.getActivity(
-            context,
-            0,
-            launchIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        views.setOnClickPendingIntent(R.id.widget_root, buildQuickActionIntent(context, 4050, null));
+        views.setOnClickPendingIntent(
+            R.id.widget_scan_btn,
+            buildQuickActionIntent(context, 4051, "barcode")
         );
-        views.setOnClickPendingIntent(R.id.widget_root, pendingIntent);
+        views.setOnClickPendingIntent(
+            R.id.widget_log_btn,
+            buildQuickActionIntent(context, 4052, "photo")
+        );
 
         Intent toggleCalIntent = new Intent(context, LiftLogWidgetProvider.class);
         toggleCalIntent.setAction(ACTION_TOGGLE_WIDGET_CAL_MODE);

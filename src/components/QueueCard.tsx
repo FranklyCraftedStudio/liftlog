@@ -3,97 +3,147 @@ import {
   Award,
   Check,
   CheckCheck,
+  Disc,
+  Flame,
   MessageSquarePlus,
   RotateCcw,
   StickyNote,
 } from 'lucide-react';
-import { getMuscleBadgeStyle, getTodayISO, RIR_OPTIONS } from '../config';
-import type { LogSetPayload, QueueItem } from '../types';
-import { triggerHaptic } from '../utils/feedback';
-import { formatWeightDelta } from '../utils/pr';
+import { getMuscleBadgeStyle, RIR_OPTIONS } from '../config';
+import type {
+  CompletedSetRecord,
+  LogSetPayload,
+  QueueCardDraft,
+  QueueItem,
+  WeightUnit,
+} from '../types';
+import {
+  buildPayloadsFromCompletedSets,
+  evaluateExercisePr,
+  formatWeightDelta,
+  kgToLb,
+  lbToKg,
+  type ExercisePrRecord,
+} from '../utils/pr';
 import { NumberStepper } from './NumberStepper';
+
+export { buildPayloadsFromCompletedSets };
+
+import { triggerHaptic } from '../utils/feedback';
 
 interface QueueCardProps {
   item: QueueItem;
-  bestWeight?: number;
+  draft?: QueueCardDraft;
+  prRecord?: ExercisePrRecord;
+  preferredUnit?: WeightUnit;
+  preferredRestSeconds?: number;
   hapticsEnabled: boolean;
+  onDraftChange: (itemId: string, nextDraft: QueueCardDraft | null) => void;
+  onChangeUnitPref?: (exerciseName: string, unit: WeightUnit) => void;
+  onOpenPlateCalc?: (weight: number, unit: WeightUnit, onApply: (wt: number, u: WeightUnit) => void) => void;
   onStartSetRest?: (exerciseName: string, setNumber: number, totalSets: number) => void;
-  onLogSet: (payload: LogSetPayload, queueItemId: string) => void;
-}
-
-interface CompletedSetRecord {
-  weight: number;
-  reps: number;
+  onLogSets: (payloads: LogSetPayload[], queueItemId: string) => void;
 }
 
 export const QueueCard: React.FC<QueueCardProps> = ({
   item,
-  bestWeight,
+  draft,
+  prRecord,
+  preferredUnit = 'lb',
+  preferredRestSeconds,
   hapticsEnabled,
+  onDraftChange,
+  onChangeUnitPref,
+  onOpenPlateCalc,
   onStartSetRest,
-  onLogSet,
+  onLogSets,
 }) => {
-  const [weight, setWeight] = useState<number>(item.weight);
-  const [reps, setReps] = useState<number>(item.reps);
-  const [sets, setSets] = useState<number>(item.sets);
-  const [completedSets, setCompletedSets] = useState<CompletedSetRecord[]>([]);
-  const [rir, setRir] = useState<string>('');
-  const [notes, setNotes] = useState<string>(item.notes ?? '');
-  const [showNoteInput, setShowNoteInput] = useState<boolean>(false);
+  const unit: WeightUnit = draft?.unit ?? preferredUnit;
+  const weight =
+    draft?.weight ?? (unit === 'kg' && item.weight > 0 ? lbToKg(item.weight) : item.weight);
+  const reps = draft?.reps ?? item.reps;
+  const sets = draft?.sets ?? item.sets;
+  const completedSets = draft?.completedSets ?? [];
+  const rir = draft?.rir ?? '';
+  const notes = draft?.notes ?? (item.notes ?? '');
 
+  const [showNoteInput, setShowNoteInput] = useState<boolean>(false);
+  const [nextIsWarmup, setNextIsWarmup] = useState<boolean>(false);
+  const [editingSetIdx, setEditingSetIdx] = useState<number | null>(null);
+
+  const persistDraft = (patch: Partial<QueueCardDraft>) => {
+    onDraftChange(item.id, {
+      weight,
+      reps,
+      sets,
+      unit,
+      rir,
+      notes,
+      completedSets,
+      updatedAt: new Date().toISOString(),
+      ...patch,
+    });
+  };
+
+  const workingCompletedCount = completedSets.filter((s) => !s.isWarmup).length;
   const totalTargetSets = Math.max(1, Math.round(sets));
-  const currentSetNum = Math.min(totalTargetSets, completedSets.length + 1);
-  const isFinalSet = completedSets.length >= totalTargetSets - 1;
-  const hasExistingPr = typeof bestWeight === 'number' && bestWeight > 0;
-  const isNewPr = hasExistingPr && weight > bestWeight;
+  const currentSetNum = Math.min(totalTargetSets, workingCompletedCount + 1);
+  const isFinalWorkingSet = !nextIsWarmup && workingCompletedCount >= totalTargetSets - 1;
+
+  const currentWeightLb = unit === 'kg' ? kgToLb(weight) : weight;
+  const prEval = evaluateExercisePr(prRecord, currentWeightLb, reps);
+  const bestWeight = prRecord?.bestWeight ?? 0;
+
+  const handleSwitchUnit = () => {
+    const nextUnit: WeightUnit = unit === 'lb' ? 'kg' : 'lb';
+    triggerHaptic(8, hapticsEnabled);
+    const converted = nextUnit === 'kg' ? lbToKg(weight) : kgToLb(weight);
+    const convertedCompleted = completedSets.map((s) => ({
+      ...s,
+      weight: nextUnit === 'kg' ? lbToKg(s.weight) : kgToLb(s.weight),
+    }));
+    onChangeUnitPref?.(item.exercise, nextUnit);
+    persistDraft({
+      unit: nextUnit,
+      weight: converted,
+      completedSets: convertedCompleted,
+    });
+  };
 
   const handleToggleRir = (option: string) => {
     triggerHaptic(10, hapticsEnabled);
-    setRir((prev) => (prev === option ? '' : option));
+    persistDraft({ rir: rir === option ? '' : option });
   };
 
   const finalizeExercise = (allSets: CompletedSetRecord[]) => {
-    const finalSetsCount = Math.max(1, allSets.length);
-    const maxWeight = allSets.reduce((m, s) => Math.max(m, s.weight), Math.max(0, weight));
-    const avgReps = Math.max(
-      1,
-      Math.round(allSets.reduce((sum, s) => sum + s.reps, 0) / finalSetsCount)
-    );
-
-    const varied =
-      allSets.length > 1 &&
-      allSets.some((s) => s.weight !== allSets[0].weight || s.reps !== allSets[0].reps);
-
-    let finalNotes = notes.trim();
-    if (varied) {
-      const breakdown = allSets.map((s) => `${s.weight}×${s.reps}`).join(', ');
-      finalNotes = finalNotes ? `${finalNotes} · Sets: ${breakdown}` : `Sets: ${breakdown}`;
-    }
-
-    const payload: LogSetPayload = {
-      queueId: item.id,
-      date: getTodayISO(),
-      muscleGroup: item.muscleGroup,
-      exercise: item.exercise,
-      sets: finalSetsCount,
-      reps: avgReps,
-      weight: Math.max(0, maxWeight),
+    const payloads = buildPayloadsFromCompletedSets({
+      item,
+      allSets,
       rir,
-      notes: finalNotes,
-    };
-    onLogSet(payload, item.id);
+      notes,
+      unit,
+    });
+    onDraftChange(item.id, null);
+    onLogSets(payloads, item.id);
   };
 
   const handlePrimarySetAction = () => {
     const thisSet: CompletedSetRecord = {
       weight: Math.max(0, weight),
       reps: Math.max(1, Math.round(reps)),
+      isWarmup: nextIsWarmup || undefined,
     };
 
-    if (!isFinalSet) {
+    if (!isFinalWorkingSet) {
       const nextCompleted = [...completedSets, thisSet];
-      setCompletedSets(nextCompleted);
-      onStartSetRest?.(item.exercise, nextCompleted.length, totalTargetSets);
+      const nextWorkingDone = nextCompleted.filter((s) => !s.isWarmup).length;
+      setNextIsWarmup(false);
+      persistDraft({ completedSets: nextCompleted });
+      onStartSetRest?.(
+        item.exercise,
+        thisSet.isWarmup ? nextWorkingDone : nextWorkingDone,
+        totalTargetSets
+      );
       return;
     }
 
@@ -101,7 +151,7 @@ export const QueueCard: React.FC<QueueCardProps> = ({
   };
 
   const handleLogAllRemaining = () => {
-    const remainingCount = Math.max(1, totalTargetSets - completedSets.length);
+    const remainingCount = Math.max(1, totalTargetSets - workingCompletedCount);
     const filled: CompletedSetRecord[] = [...completedSets];
     for (let i = 0; i < remainingCount; i++) {
       filled.push({
@@ -114,38 +164,96 @@ export const QueueCard: React.FC<QueueCardProps> = ({
 
   const handleUndoSet = () => {
     triggerHaptic(10, hapticsEnabled);
-    setCompletedSets((prev) => prev.slice(0, -1));
+    setEditingSetIdx(null);
+    persistDraft({ completedSets: completedSets.slice(0, -1) });
+  };
+
+  const handleToggleExistingSetWarmup = (idx: number) => {
+    triggerHaptic(8, hapticsEnabled);
+    const updated = completedSets.map((s, i) =>
+      i === idx ? { ...s, isWarmup: !s.isWarmup } : s
+    );
+    persistDraft({ completedSets: updated });
   };
 
   return (
     <article className="rounded-2xl border border-zinc-800/90 bg-zinc-900/95 p-4 shadow-lg shadow-black/30">
-      {/* Header: Exercise title + muscle pill + queued target */}
+      {/* Header: Exercise title + muscle pill + queued target + PR callouts */}
       <div className="mb-3.5">
         <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-          <span
-            className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tracking-wide ${getMuscleBadgeStyle(
-              item.muscleGroup
-            )}`}
-          >
-            {item.muscleGroup}
-          </span>
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium tabular-nums text-zinc-500">
-            <span>
-              Target {item.sets}×{item.reps} @ {item.weight} lb
-              {hasExistingPr && !isNewPr ? ` · PR ${bestWeight} lb` : ''}
+          <div className="flex items-center gap-1.5">
+            <span
+              className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tracking-wide ${getMuscleBadgeStyle(
+                item.muscleGroup
+              )}`}
+            >
+              {item.muscleGroup}
             </span>
-            {isNewPr && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-500/15 px-2 py-0.5 text-[10px] font-extrabold text-amber-300">
-                <Award className="h-3 w-3 shrink-0" />
-                <span>New PR ({formatWeightDelta(weight - bestWeight!)})</span>
+            {preferredRestSeconds && (
+              <span className="rounded-full border border-zinc-800 bg-zinc-950 px-2 py-0.5 text-[10px] font-bold tabular-nums text-zinc-400">
+                Rest {preferredRestSeconds}s
               </span>
             )}
           </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium tabular-nums text-zinc-500">
+            <span>
+              Target {item.sets}×{item.reps} @ {item.weight} lb
+              {bestWeight > 0 && !prEval.isWeightPr ? ` · PR ${bestWeight} lb` : ''}
+            </span>
+            {prEval.isWeightPr ? (
+              <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-500/15 px-2 py-0.5 text-[10px] font-extrabold text-amber-300">
+                <Award className="h-3 w-3 shrink-0" />
+                <span>Weight PR ({formatWeightDelta(prEval.weightDelta)})</span>
+              </span>
+            ) : prEval.isRepPr ? (
+              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/50 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-extrabold text-emerald-300">
+                <Award className="h-3 w-3 shrink-0" />
+                <span>Rep PR (+{prEval.repDelta} reps)</span>
+              </span>
+            ) : prEval.is1RmPr ? (
+              <span className="inline-flex items-center gap-1 rounded-full border border-sky-400/50 bg-sky-500/15 px-2 py-0.5 text-[10px] font-extrabold text-sky-300">
+                <Award className="h-3 w-3 shrink-0" />
+                <span>Est 1RM PR ({prEval.est1Rm} lb)</span>
+              </span>
+            ) : null}
+          </div>
         </div>
 
-        <h2 className="text-[18px] font-bold leading-snug tracking-tight text-white">
-          {item.exercise}
-        </h2>
+        <div className="flex items-start justify-between gap-2">
+          <h2 className="text-[18px] font-bold leading-snug tracking-tight text-white">
+            {item.exercise}
+          </h2>
+
+          {/* Unit Toggle + Plate Calculator Quick Pills */}
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={handleSwitchUnit}
+              title="Toggle lb / kg for cable stacks or metric plates"
+              className="rounded-lg border border-zinc-700 bg-zinc-800/90 px-2 py-1 text-[10px] font-extrabold uppercase text-zinc-200 transition hover:border-emerald-500/40 active:scale-95"
+            >
+              {unit}
+            </button>
+            {onOpenPlateCalc && (
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic(8, hapticsEnabled);
+                  onOpenPlateCalc(weight, unit, (nextWt, nextU) => {
+                    onChangeUnitPref?.(item.exercise, nextU);
+                    persistDraft({ weight: nextWt, unit: nextU });
+                  });
+                }}
+                title="Open Plate Calculator"
+                className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1 text-[10px] font-bold text-emerald-300 transition hover:border-emerald-500/40 active:scale-95"
+              >
+                <Disc className="h-3 w-3" />
+                <span>Plates</span>
+              </button>
+            )}
+          </div>
+        </div>
 
         {item.notes && !showNoteInput && (
           <p className="mt-1.5 flex items-start gap-1.5 text-xs leading-relaxed text-zinc-400">
@@ -154,39 +262,122 @@ export const QueueCard: React.FC<QueueCardProps> = ({
           </p>
         )}
 
-        {/* Set-by-Set Progress Pills */}
-        {totalTargetSets > 1 && (
-          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {Array.from({ length: totalTargetSets }).map((_, idx) => {
-                const done = idx < completedSets.length;
-                const active = idx === completedSets.length;
-                const rec = completedSets[idx];
-                return (
-                  <span
-                    key={idx}
-                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-bold tabular-nums ${
-                      done
-                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                        : active
+        {/* Set-by-Set Interactive Progress Pills (Tap any completed pill to edit or toggle Warmup) */}
+        {(totalTargetSets > 1 || completedSets.length > 0) && (
+          <div className="mt-2.5 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {completedSets.map((rec, idx) => {
+                  const isEditing = editingSetIdx === idx;
+                  return (
+                    <button
+                      key={`done-${idx}`}
+                      type="button"
+                      onClick={() => setEditingSetIdx(isEditing ? null : idx)}
+                      title="Tap to edit this set or toggle Warmup"
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-bold tabular-nums transition active:scale-95 ${
+                        isEditing
+                          ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                          : rec.isWarmup
+                            ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                            : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                      }`}
+                    >
+                      {rec.isWarmup ? `W: ${rec.weight}×${rec.reps}` : `✓ ${rec.weight}×${rec.reps}`}
+                    </button>
+                  );
+                })}
+
+                {Array.from({
+                  length: Math.max(0, totalTargetSets - workingCompletedCount),
+                }).map((_, remIdx) => {
+                  const setNumber = workingCompletedCount + remIdx + 1;
+                  const active = remIdx === 0;
+                  return (
+                    <span
+                      key={`rem-${setNumber}`}
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-bold tabular-nums ${
+                        active
                           ? 'border-zinc-600 bg-zinc-800 text-white'
                           : 'border-zinc-800 bg-zinc-950/60 text-zinc-500'
+                      }`}
+                    >
+                      Set {setNumber}
+                    </span>
+                  );
+                })}
+              </div>
+
+              {completedSets.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleUndoSet}
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-semibold text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>Undo</span>
+                </button>
+              )}
+            </div>
+
+            {/* Inline editor for an already-logged set pill */}
+            {editingSetIdx !== null && completedSets[editingSetIdx] && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/35 bg-zinc-950 p-2.5 text-xs">
+                <div className="flex items-center gap-2">
+                  <label className="flex items-center gap-1 text-zinc-400">
+                    <span>Wt</span>
+                    <input
+                      type="number"
+                      step="any"
+                      value={completedSets[editingSetIdx].weight}
+                      onChange={(e) => {
+                        const val = Math.max(0, Number(e.target.value) || 0);
+                        const next = completedSets.map((s, i) =>
+                          i === editingSetIdx ? { ...s, weight: val } : s
+                        );
+                        persistDraft({ completedSets: next });
+                      }}
+                      className="w-16 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1 font-bold tabular-nums text-white"
+                    />
+                  </label>
+                  <label className="flex items-center gap-1 text-zinc-400">
+                    <span>Reps</span>
+                    <input
+                      type="number"
+                      value={completedSets[editingSetIdx].reps}
+                      onChange={(e) => {
+                        const val = Math.max(1, Math.round(Number(e.target.value) || 1));
+                        const next = completedSets.map((s, i) =>
+                          i === editingSetIdx ? { ...s, reps: val } : s
+                        );
+                        persistDraft({ completedSets: next });
+                      }}
+                      className="w-14 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1 font-bold tabular-nums text-white"
+                    />
+                  </label>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleExistingSetWarmup(editingSetIdx)}
+                    className={`rounded-lg border px-2 py-1 text-[11px] font-extrabold ${
+                      completedSets[editingSetIdx].isWarmup
+                        ? 'border-amber-400/60 bg-amber-500/20 text-amber-300'
+                        : 'border-zinc-700 bg-zinc-900 text-zinc-400'
                     }`}
                   >
-                    {done && rec ? `✓ S${idx + 1}: ${rec.weight}×${rec.reps}` : `Set ${idx + 1}`}
-                  </span>
-                );
-              })}
-            </div>
-            {completedSets.length > 0 && (
-              <button
-                type="button"
-                onClick={handleUndoSet}
-                className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-semibold text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
-              >
-                <RotateCcw className="h-3 w-3" />
-                <span>Undo</span>
-              </button>
+                    Warmup
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingSetIdx(null)}
+                    className="rounded-lg bg-sky-500 px-2.5 py-1 text-[11px] font-extrabold text-zinc-950"
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
             )}
           </div>
         )}
@@ -196,14 +387,14 @@ export const QueueCard: React.FC<QueueCardProps> = ({
       <div className="space-y-3">
         <NumberStepper
           label="Weight"
-          unit="lb"
+          unit={unit === 'kg' ? `kg (≈ ${currentWeightLb} lb)` : 'lb'}
           value={weight}
-          step={2.5}
+          step={unit === 'kg' ? 2.5 : 2.5}
           min={0}
           max={2500}
           allowDecimal
           hapticsEnabled={hapticsEnabled}
-          onChange={setWeight}
+          onChange={(nextWt) => persistDraft({ weight: nextWt })}
         />
 
         <div className="grid grid-cols-2 gap-2.5">
@@ -215,23 +406,23 @@ export const QueueCard: React.FC<QueueCardProps> = ({
             max={200}
             compact
             hapticsEnabled={hapticsEnabled}
-            onChange={setReps}
+            onChange={(nextReps) => persistDraft({ reps: nextReps })}
           />
           <NumberStepper
-            label="Sets"
+            label="Working Sets"
             value={sets}
             step={1}
             min={1}
             max={50}
             compact
             hapticsEnabled={hapticsEnabled}
-            onChange={setSets}
+            onChange={(nextSets) => persistDraft({ sets: nextSets })}
           />
         </div>
       </div>
 
-      {/* Compact RIR selector + Note toggle row */}
-      <div className="mt-3.5 flex items-center justify-between gap-2">
+      {/* Compact RIR selector + Warmup toggle + Note toggle row */}
+      <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
           <span className="mr-0.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
             RIR
@@ -245,7 +436,7 @@ export const QueueCard: React.FC<QueueCardProps> = ({
                   type="button"
                   onClick={() => handleToggleRir(option)}
                   aria-pressed={selected}
-                  className={`flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border text-xs font-bold transition active:scale-95 ${
+                  className={`flex min-h-[42px] min-w-[40px] items-center justify-center rounded-xl border text-xs font-bold transition active:scale-95 ${
                     selected
                       ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-300'
                       : 'border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:text-zinc-200'
@@ -258,21 +449,40 @@ export const QueueCard: React.FC<QueueCardProps> = ({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            triggerHaptic(10, hapticsEnabled);
-            setShowNoteInput((prev) => !prev);
-          }}
-          className={`flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition active:scale-95 ${
-            showNoteInput || notes.trim() !== (item.notes ?? '').trim()
-              ? 'border-zinc-700 bg-zinc-800 text-zinc-100'
-              : 'border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:text-zinc-200'
-          }`}
-        >
-          <MessageSquarePlus className="h-4 w-4" />
-          <span>Note</span>
-        </button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic(8, hapticsEnabled);
+              setNextIsWarmup((v) => !v);
+            }}
+            title="Mark next set as a warmup set (starts rest without consuming a working set)"
+            className={`flex min-h-[42px] items-center gap-1 rounded-xl border px-2.5 text-xs font-bold transition active:scale-95 ${
+              nextIsWarmup
+                ? 'border-amber-400/60 bg-amber-500/20 text-amber-300'
+                : 'border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <Flame className="h-3.5 w-3.5" />
+            <span>W</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic(10, hapticsEnabled);
+              setShowNoteInput((prev) => !prev);
+            }}
+            className={`flex min-h-[42px] items-center gap-1.5 rounded-xl border px-2.5 text-xs font-semibold transition active:scale-95 ${
+              showNoteInput || notes.trim() !== (item.notes ?? '').trim()
+                ? 'border-zinc-700 bg-zinc-800 text-zinc-100'
+                : 'border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <MessageSquarePlus className="h-3.5 w-3.5" />
+            <span>Note</span>
+          </button>
+        </div>
       </div>
 
       {/* Collapsible Note Field */}
@@ -281,7 +491,7 @@ export const QueueCard: React.FC<QueueCardProps> = ({
           <input
             type="text"
             value={notes}
-            onChange={(e) => setNotes(e.target.value)}
+            onChange={(e) => persistDraft({ notes: e.target.value })}
             placeholder="Add quick set note (e.g. felt easy, drop set)..."
             maxLength={140}
             className="min-h-[44px] w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 text-sm text-white placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
@@ -289,23 +499,29 @@ export const QueueCard: React.FC<QueueCardProps> = ({
         </div>
       )}
 
-      {/* Primary Action: Set-by-Set Countdown + 1-Tap Log All */}
-      {!isFinalSet && totalTargetSets > 1 ? (
+      {/* Primary Action: Warmup / Set-by-Set Countdown + 1-Tap Log All */}
+      {!isFinalWorkingSet && (totalTargetSets > 1 || nextIsWarmup) ? (
         <div className="mt-4 grid grid-cols-3 gap-2">
           <button
             type="button"
             onClick={handlePrimarySetAction}
-            className="col-span-2 flex min-h-[52px] items-center justify-center gap-2 rounded-xl bg-emerald-500 px-3 text-sm font-extrabold tracking-tight text-zinc-950 shadow-md shadow-emerald-500/20 transition hover:bg-emerald-400 active:scale-[0.98]"
+            className={`col-span-2 flex min-h-[52px] items-center justify-center gap-2 rounded-xl px-3 text-sm font-extrabold tracking-tight text-zinc-950 shadow-md transition active:scale-[0.98] ${
+              nextIsWarmup
+                ? 'bg-amber-400 shadow-amber-500/20 hover:bg-amber-300'
+                : 'bg-emerald-500 shadow-emerald-500/20 hover:bg-emerald-400'
+            }`}
           >
             <Check className="h-5 w-5" strokeWidth={3} />
             <span>
-              Log Set {currentSetNum} of {totalTargetSets}
+              {nextIsWarmup
+                ? 'Log Warmup Set'
+                : `Log Set ${currentSetNum} of ${totalTargetSets}`}
             </span>
           </button>
           <button
             type="button"
             onClick={handleLogAllRemaining}
-            title={`Complete all ${totalTargetSets} sets now`}
+            title={`Complete all ${totalTargetSets} working sets now`}
             className="flex min-h-[52px] items-center justify-center gap-1 rounded-xl border border-zinc-700 bg-zinc-800 px-2.5 text-xs font-extrabold text-zinc-200 transition hover:bg-zinc-700 active:scale-[0.98]"
           >
             <CheckCheck className="h-4 w-4 text-emerald-400" />

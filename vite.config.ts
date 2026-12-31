@@ -8,10 +8,21 @@ export default defineConfig({
   build: {
     rollupOptions: {
       output: {
-        manualChunks: {
-          'react-vendor': ['react', 'react-dom'],
-          icons: ['lucide-react'],
-          'barcode-scanner': ['zxing-wasm/reader'],
+        manualChunks(id) {
+          if (
+            id.includes('node_modules/react/') ||
+            id.includes('node_modules/react-dom/') ||
+            id.includes('node_modules/scheduler/')
+          ) {
+            return 'react-vendor';
+          }
+          if (id.includes('node_modules/lucide-react/')) {
+            return 'icons';
+          }
+          if (id.includes('node_modules/zxing-wasm/')) {
+            return 'barcode-scanner';
+          }
+          return undefined;
         },
       },
     },
@@ -23,9 +34,9 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png'],
       manifest: {
-        name: 'LiftLog — Gym Workout Logger',
+        name: 'LiftLog — Gym Workout & Nutrition Logger',
         short_name: 'LiftLog',
-        description: 'Fast, one-handed gym workout logger synced directly to Google Sheets.',
+        description: 'Fast, one-handed gym workout & nutrition logger synced directly to Google Sheets.',
         theme_color: '#09090b',
         background_color: '#09090b',
         display: 'standalone',
@@ -54,11 +65,28 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2,wasm}'],
+        // Precache core app shell; cache the 959 KB ZXing WASM binary on-demand via runtimeCaching
+        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
         maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
         cleanupOutdatedCaches: true,
         clientsClaim: true,
         skipWaiting: true,
+        runtimeCaching: [
+          {
+            urlPattern: /\.wasm$/i,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'liftlog-wasm-cache-v1',
+              expiration: {
+                maxEntries: 4,
+                maxAgeSeconds: 60 * 60 * 24 * 365,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
+        ],
       },
     }),
   ],

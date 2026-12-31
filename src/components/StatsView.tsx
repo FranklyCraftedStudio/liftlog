@@ -8,6 +8,7 @@ import {
   Flame,
   Footprints,
   RefreshCw,
+  Scale,
   Sun,
   Syringe,
 } from 'lucide-react';
@@ -17,13 +18,22 @@ import type {
   NutritionLogEntry,
   SessionLogEntry,
   WeeklyStatsData,
+  WeightLogEntry,
 } from '../types';
+import {
+  formatShortDay,
+  formatShortRange,
+  round1,
+  shiftIsoDate,
+  toLocalISO,
+} from '../utils/date';
 
 interface StatsViewProps {
   stats: WeeklyStatsData | null;
   nutritionLog: NutritionLogEntry[];
   locallyAuthoritativeDates?: string[];
   sessionLog: SessionLogEntry[];
+  weightLog?: WeightLogEntry[];
   calorieTarget: number;
   proteinTarget: number;
   isMockMode: boolean;
@@ -35,31 +45,7 @@ interface StatsViewProps {
 
 type RecapWindow = 'rolling7' | 'completedWeek';
 type ChartMetric = 'protein' | 'calories';
-
-function toLocalIso(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
-    d.getDate()
-  ).padStart(2, '0')}`;
-}
-
-function formatShortDay(iso: string): string {
-  const [y, m, d] = iso.split('-').map(Number);
-  if (!y || !m || !d) return iso;
-  const dt = new Date(y, m - 1, d);
-  return dt.toLocaleDateString(undefined, { weekday: 'short' });
-}
-
-function formatShortRange(startIso: string, endIso: string): string {
-  const fmt = (iso: string) => {
-    const [y, m, d] = iso.split('-').map(Number);
-    if (!y || !m || !d) return iso;
-    return new Date(y, m - 1, d).toLocaleDateString(undefined, {
-      month: 'short',
-      day: 'numeric',
-    });
-  };
-  return `${fmt(startIso)} – ${fmt(endIso)}`;
-}
+type WeightRangeDays = 14 | 30 | 90;
 
 function formatCompactVolume(vol: number): string {
   if (!Number.isFinite(vol) || vol <= 0) return '0 lb';
@@ -82,7 +68,7 @@ function buildDateWindow(mode: RecapWindow): string[] {
     for (let i = 0; i < 7; i++) {
       const dt = new Date(lastSunday);
       dt.setDate(lastSunday.getDate() + i);
-      dates.push(toLocalIso(dt));
+      dates.push(toLocalISO(dt));
     }
     return dates;
   }
@@ -91,7 +77,7 @@ function buildDateWindow(mode: RecapWindow): string[] {
   for (let i = 6; i >= 0; i--) {
     const dt = new Date(today);
     dt.setDate(today.getDate() - i);
-    dates.push(toLocalIso(dt));
+    dates.push(toLocalISO(dt));
   }
   return dates;
 }
@@ -101,6 +87,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
   nutritionLog,
   locallyAuthoritativeDates = [],
   sessionLog,
+  weightLog = [],
   calorieTarget,
   proteinTarget,
   isMockMode,
@@ -114,6 +101,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
     isSunday ? 'completedWeek' : 'rolling7'
   );
   const [chartMetric, setChartMetric] = useState<ChartMetric>('protein');
+  const [weightRange, setWeightRange] = useState<WeightRangeDays>(30);
   const [copied, setCopied] = useState(false);
 
   // Merge Google Sheets dailyNutrition with local nutritionLog so recent logs appear immediately
@@ -138,10 +126,10 @@ export const StatsView: React.FC<StatsViewProps> = ({
         fat: 0,
         meals: 0,
       };
-      cur.calories += entry.payload.calories;
-      cur.protein += entry.payload.protein;
-      cur.carbs += entry.payload.carbs;
-      cur.fat += entry.payload.fat;
+      cur.calories = Math.round(cur.calories + entry.payload.calories);
+      cur.protein = round1(cur.protein + entry.payload.protein);
+      cur.carbs = round1(cur.carbs + entry.payload.carbs);
+      cur.fat = round1(cur.fat + entry.payload.fat);
       cur.meals += 1;
       localByDate.set(d, cur);
     }
@@ -254,6 +242,92 @@ export const StatsView: React.FC<StatsViewProps> = ({
     Math.round(
       ((chartMetric === 'protein' ? proteinTarget : calorieTarget) / chartMax) * 100
     )
+  );
+
+  // Rolling 7-day smoothed body-weight trend data across 14 / 30 / 90 days
+  const weightTrend = useMemo(() => {
+    const todayIso = toLocalISO(new Date());
+    const cutoffIso = shiftIsoDate(todayIso, -(weightRange - 1));
+    const lookbackIso = shiftIsoDate(cutoffIso, -7);
+
+    const byDate = new Map<string, number>();
+    for (const w of weightLog) {
+      if (w.date >= lookbackIso && w.weight > 60 && w.weight < 500) {
+        byDate.set(w.date, w.weight);
+      }
+    }
+    if (stats?.latestWeight && stats.latestWeight.date >= lookbackIso && !byDate.has(stats.latestWeight.date)) {
+      byDate.set(stats.latestWeight.date, stats.latestWeight.weight);
+    }
+
+    const sortedAll = Array.from(byDate.entries())
+      .map(([date, weight]) => ({ date, weight }))
+      .sort((a, b) => a.date.localeCompare(b.date));
+
+    const inWindow = sortedAll.filter((pt) => pt.date >= cutoffIso);
+    if (inWindow.length < 2) {
+      return null;
+    }
+
+    const points = inWindow.map((pt) => {
+      const windowStart = shiftIsoDate(pt.date, -6);
+      const windowSamples = sortedAll.filter(
+        (s) => s.date >= windowStart && s.date <= pt.date
+      );
+      const rollingAvg =
+        windowSamples.reduce((sum, s) => sum + s.weight, 0) / windowSamples.length;
+      return {
+        date: pt.date,
+        weight: round1(pt.weight),
+        rollingAvg: round1(rollingAvg),
+      };
+    });
+
+    const minWt = Math.min(...points.map((p) => Math.min(p.weight, p.rollingAvg))) - 0.8;
+    const maxWt = Math.max(...points.map((p) => Math.max(p.weight, p.rollingAvg))) + 0.8;
+    const span = Math.max(1.5, maxWt - minWt);
+
+    const first = points[0];
+    const last = points[points.length - 1];
+    const totalDelta = round1(last.rollingAvg - first.rollingAvg);
+    const daySpan = Math.max(
+      1,
+      (new Date(last.date).getTime() - new Date(first.date).getTime()) / 86_400_000
+    );
+    const weeklyRate = round1((totalDelta / daySpan) * 7);
+
+    const svgWidth = 320;
+    const svgHeight = 96;
+    const coords = points.map((p, idx) => {
+      const x =
+        points.length === 1
+          ? svgWidth / 2
+          : 10 + (idx / (points.length - 1)) * (svgWidth - 20);
+      const yRaw = svgHeight - 10 - ((p.weight - minWt) / span) * (svgHeight - 20);
+      const yAvg = svgHeight - 10 - ((p.rollingAvg - minWt) / span) * (svgHeight - 20);
+      return { ...p, x, yRaw, yAvg };
+    });
+
+    const avgPath = coords
+      .map((c, idx) => `${idx === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.yAvg.toFixed(1)}`)
+      .join(' ');
+
+    return {
+      points: coords,
+      avgPath,
+      first,
+      last,
+      totalDelta,
+      weeklyRate,
+      minLabel: round1(minWt + 0.8),
+      maxLabel: round1(maxWt - 0.8),
+    };
+  }, [stats?.latestWeight, weightLog, weightRange]);
+
+  const hasActiveRetaDose = Boolean(
+    stats?.totals.currentRetaDose &&
+      stats.totals.currentRetaDose !== '—' &&
+      stats.totals.currentRetaDose.toLowerCase() !== 'pending'
   );
 
   const handleCopyRecap = () => {
@@ -471,7 +545,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
                       {value > 0
                         ? chartMetric === 'calories' && value >= 1000
                           ? `${(value / 1000).toFixed(1)}k`
-                          : value
+                          : round1(value)
                         : '·'}
                     </span>
                     <div className="flex h-20 w-full items-end justify-center">
@@ -513,6 +587,89 @@ export const StatsView: React.FC<StatsViewProps> = ({
         </div>
       )}
 
+      {/* Body-Weight & 7-Day Moving Average Trend Chart */}
+      {weightTrend && (
+        <section className="rounded-2xl border border-zinc-800/90 bg-zinc-900/95 p-4">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-1.5">
+                <Scale className="h-4 w-4 text-sky-400" />
+                <h3 className="text-sm font-extrabold uppercase tracking-wider text-zinc-200">
+                  Weight Trend (7d Avg)
+                </h3>
+              </div>
+              <p className="mt-0.5 text-xs tabular-nums text-zinc-400">
+                7d avg <strong className="text-white">{weightTrend.last.rollingAvg} lb</strong> ·{' '}
+                <span
+                  className={
+                    weightTrend.totalDelta <= 0 ? 'font-bold text-emerald-300' : 'font-bold text-amber-300'
+                  }
+                >
+                  {weightTrend.totalDelta > 0 ? '+' : ''}
+                  {weightTrend.totalDelta} lb ({weightTrend.weeklyRate > 0 ? '+' : ''}
+                  {weightTrend.weeklyRate} lb/wk)
+                </span>
+              </p>
+            </div>
+
+            <div className="flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5">
+              {([14, 30, 90] as const).map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => setWeightRange(d)}
+                  className={`rounded-md px-2 py-1 text-[10px] font-extrabold tabular-nums ${
+                    weightRange === d ? 'bg-sky-500 text-zinc-950' : 'text-zinc-400'
+                  }`}
+                >
+                  {d}d
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="mt-3 rounded-xl border border-zinc-800/80 bg-zinc-950/90 p-2.5">
+            <svg viewBox="0 0 320 96" className="h-24 w-full overflow-visible">
+              <line x1="10" y1="14" x2="310" y2="14" stroke="#27272a" strokeDasharray="3 3" />
+              <line x1="10" y1="84" x2="310" y2="84" stroke="#27272a" strokeDasharray="3 3" />
+              <path
+                d={weightTrend.avgPath}
+                fill="none"
+                stroke="#38bdf8"
+                strokeWidth="2.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              {weightTrend.points.map((pt) => (
+                <circle
+                  key={pt.date}
+                  cx={pt.x}
+                  cy={pt.yRaw}
+                  r="2.4"
+                  fill="#a1a1aa"
+                  opacity="0.65"
+                />
+              ))}
+              <circle
+                cx={weightTrend.points[weightTrend.points.length - 1].x}
+                cy={weightTrend.points[weightTrend.points.length - 1].yAvg}
+                r="4"
+                fill="#10b981"
+              />
+            </svg>
+            <div className="mt-1 flex items-center justify-between text-[10px] font-semibold tabular-nums text-zinc-500">
+              <span>
+                {weightTrend.first.date} ({weightTrend.first.weight} lb)
+              </span>
+              <span className="text-sky-300">Solid line = smoothed 7d avg</span>
+              <span>
+                {weightTrend.last.date} ({weightTrend.last.weight} lb)
+              </span>
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* Overall Tracker KPIs from Dashboard & PRs */}
       {stats && (
         <section className="grid grid-cols-2 gap-2.5">
@@ -529,18 +686,33 @@ export const StatsView: React.FC<StatsViewProps> = ({
             </p>
           </div>
 
-          <div className="rounded-2xl border border-zinc-800/90 bg-zinc-900/90 p-3.5">
-            <div className="flex items-center gap-1.5 text-zinc-400">
-              <Syringe className="h-3.5 w-3.5 text-sky-400" />
-              <span className="text-[10px] font-bold uppercase tracking-wider">Reta Dose</span>
+          {hasActiveRetaDose ? (
+            <div className="rounded-2xl border border-zinc-800/90 bg-zinc-900/90 p-3.5">
+              <div className="flex items-center gap-1.5 text-zinc-400">
+                <Syringe className="h-3.5 w-3.5 text-sky-400" />
+                <span className="text-[10px] font-bold uppercase tracking-wider">Reta Dose</span>
+              </div>
+              <p className="mt-1 truncate text-xl font-extrabold text-white">
+                {stats.totals.currentRetaDose}
+              </p>
+              <p className="text-[11px] text-zinc-500">
+                {stats.totals.cardioSessions} cardio sessions
+              </p>
             </div>
-            <p className="mt-1 truncate text-xl font-extrabold text-white">
-              {stats.totals.currentRetaDose || '—'}
-            </p>
-            <p className="text-[11px] text-zinc-500">
-              {stats.totals.cardioSessions} cardio sessions
-            </p>
-          </div>
+          ) : (
+            <div className="rounded-2xl border border-zinc-800/90 bg-zinc-900/90 p-3.5">
+              <div className="flex items-center gap-1.5 text-zinc-400">
+                <Footprints className="h-3.5 w-3.5 text-sky-400" />
+                <span className="text-[10px] font-bold uppercase tracking-wider">Cardio &amp; Runs</span>
+              </div>
+              <p className="mt-1 text-2xl font-extrabold tabular-nums text-white">
+                {stats.totals.cardioSessions}
+              </p>
+              <p className="text-[11px] text-zinc-500">
+                {stats.latestWeight ? `Latest wt: ${stats.latestWeight.weight} lb` : 'Sessions logged'}
+              </p>
+            </div>
+          )}
         </section>
       )}
 

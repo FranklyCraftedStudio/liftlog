@@ -1,6 +1,7 @@
 package com.franklycrafted.liftlog;
 
 import android.content.Context;
+import android.content.Intent;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -24,6 +25,8 @@ import java.util.Map;
 
 public class MainActivity extends BridgeActivity {
 
+    public static final String EXTRA_WIDGET_ACTION = "com.franklycrafted.liftlog.EXTRA_WIDGET_ACTION";
+
     private static final String LIVE_HOST = "franklycraftedstudio.github.io";
     private static final String LIVE_PREFIX = "/liftlog";
     private boolean retriedOffline = false;
@@ -34,6 +37,7 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
 
+        captureWidgetIntentAction(getIntent());
         applyWebViewCacheMode();
         installOfflineFallbackClient();
 
@@ -49,6 +53,24 @@ public class MainActivity extends BridgeActivity {
                 }
             }
         });
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        captureWidgetIntentAction(intent);
+    }
+
+    private void captureWidgetIntentAction(Intent intent) {
+        if (intent == null) {
+            return;
+        }
+        String action = intent.getStringExtra(EXTRA_WIDGET_ACTION);
+        if (action != null && !action.trim().isEmpty()) {
+            intent.removeExtra(EXTRA_WIDGET_ACTION);
+            LiftLogNativePlugin.deliverWidgetQuickAction(action.trim());
+        }
     }
 
     @Override
@@ -139,20 +161,49 @@ public class MainActivity extends BridgeActivity {
             return null;
         }
 
+        InputStream stream = openBundledAssetWithHashFallback(relPath);
+        if (stream == null) {
+            return null;
+        }
+
+        String mimeType = guessMimeType(relPath);
+        String encoding = mimeType.startsWith("text/") ||
+            mimeType.equals("application/javascript") ||
+            mimeType.equals("application/json") ||
+            mimeType.equals("application/manifest+json") ||
+            mimeType.equals("image/svg+xml")
+            ? "UTF-8"
+            : null;
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Cache-Control", "no-cache");
+        return new WebResourceResponse(mimeType, encoding, 200, "OK", headers, stream);
+    }
+
+    private InputStream openBundledAssetWithHashFallback(String relPath) {
         try {
-            InputStream stream = getAssets().open("public/" + relPath);
-            String mimeType = guessMimeType(relPath);
-            String encoding = mimeType.startsWith("text/") ||
-                mimeType.equals("application/javascript") ||
-                mimeType.equals("application/json") ||
-                mimeType.equals("application/manifest+json") ||
-                mimeType.equals("image/svg+xml")
-                ? "UTF-8"
-                : null;
-            Map<String, String> headers = new HashMap<>();
-            headers.put("Cache-Control", "no-cache");
-            return new WebResourceResponse(mimeType, encoding, 200, "OK", headers, stream);
-        } catch (IOException ignored) {
+            return getAssets().open("public/" + relPath);
+        } catch (IOException primaryMiss) {
+            // If an OTA update changed Vite's hash on a binary like assets/zxing_reader-<hash>.wasm,
+            // fall back to the bundled binary with matching prefix & extension when offline.
+            if (relPath.startsWith("assets/") && relPath.endsWith(".wasm")) {
+                String fileName = relPath.substring("assets/".length());
+                int dashIdx = fileName.indexOf('-');
+                if (dashIdx > 0) {
+                    String prefix = fileName.substring(0, dashIdx + 1);
+                    try {
+                        String[] bundled = getAssets().list("public/assets");
+                        if (bundled != null) {
+                            for (String candidate : bundled) {
+                                if (candidate.startsWith(prefix) && candidate.endsWith(".wasm")) {
+                                    return getAssets().open("public/assets/" + candidate);
+                                }
+                            }
+                        }
+                    } catch (IOException ignored) {
+                        // Return null below
+                    }
+                }
+            }
             return null;
         }
     }
@@ -162,6 +213,7 @@ public class MainActivity extends BridgeActivity {
         if (lower.endsWith(".html")) return "text/html";
         if (lower.endsWith(".js") || lower.endsWith(".mjs")) return "application/javascript";
         if (lower.endsWith(".css")) return "text/css";
+        if (lower.endsWith(".wasm")) return "application/wasm";
         if (lower.endsWith(".json")) return "application/json";
         if (lower.endsWith(".webmanifest")) return "application/manifest+json";
         if (lower.endsWith(".svg")) return "image/svg+xml";

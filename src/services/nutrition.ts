@@ -1,24 +1,38 @@
-import type { AiNutritionEstimate, BarcodeProduct } from '../types';
+import type { AiNutritionEstimate, BarcodeProduct } from '../types.ts';
+import { round1 } from '../utils/date.ts';
 import {
   loadBarcodeApiCache,
   loadCustomBarcodes,
   loadSettings,
   saveBarcodeApiCacheEntry,
-} from '../utils/storage';
+} from '../utils/storage.ts';
 
-const GEMINI_MODELS = [
-  'gemini-3.5-flash-lite',
-  'gemini-3.5-flash',
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-] as const;
+export { round1 };
 
-const GEMINI_SEARCH_MODELS = [
-  'gemini-2.5-flash',
-  'gemini-3.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-3.5-flash-lite',
-] as const;
+const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.6-flash'] as const;
+
+const GEMINI_SEARCH_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.6-flash'] as const;
+
+function isInvalidGeminiApiKey(status: number, detail: string): boolean {
+  return (
+    status === 401 ||
+    ((status === 400 || status === 403) &&
+      /api[_\s-]?key|unauthenticated|permission_denied/i.test(detail))
+  );
+}
+
+async function readGeminiErrorDetail(res: Response): Promise<string> {
+  let detail = `Gemini API error (HTTP ${res.status})`;
+  try {
+    const errJson = (await res.json()) as { error?: { message?: string } };
+    if (errJson.error?.message) {
+      detail = errJson.error.message;
+    }
+  } catch {
+    // Ignore parse error
+  }
+  return detail;
+}
 
 function toNum(val: unknown): number {
   const n = Number(val);
@@ -29,10 +43,6 @@ function hasFiniteNonNeg(val: unknown): boolean {
   if (val === undefined || val === null || val === '') return false;
   const n = Number(val);
   return Number.isFinite(n) && n >= 0;
-}
-
-export function round1(n: number): number {
-  return Math.round(n * 10) / 10;
 }
 
 /**
@@ -813,12 +823,13 @@ Rules:
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 14000);
     try {
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(
-        key
-      )}`;
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
       const res = await fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': key,
+        },
         body: JSON.stringify({
           contents: [{ role: 'user', parts: [{ text: prompt }] }],
           tools: [{ google_search: {} }],
@@ -829,7 +840,13 @@ Rules:
         signal: controller.signal,
       });
 
-      if (!res.ok) continue;
+      if (!res.ok) {
+        const detail = await readGeminiErrorDetail(res);
+        if (isInvalidGeminiApiKey(res.status, detail)) {
+          return null;
+        }
+        continue;
+      }
 
       const data = (await res.json()) as {
         candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
@@ -1157,13 +1174,14 @@ async function callGeminiNutrition(
     const timeout = window.setTimeout(() => controller.abort(), 25000);
 
     try {
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(
-        key
-      )}`;
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
 
       const res = await fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': key,
+        },
         body: JSON.stringify({
           contents: [{ role: 'user', parts }],
           generationConfig: {
@@ -1176,20 +1194,8 @@ async function callGeminiNutrition(
       });
 
       if (!res.ok) {
-        let detail = `Gemini API error (HTTP ${res.status})`;
-        try {
-          const errJson = (await res.json()) as { error?: { message?: string } };
-          if (errJson.error?.message) {
-            detail = errJson.error.message;
-          }
-        } catch {
-          // Ignore parse error
-        }
-
-        const isInvalidKey =
-          res.status === 401 ||
-          ((res.status === 400 || res.status === 403) &&
-            /api[_\s-]?key|unauthenticated/i.test(detail));
+        const detail = await readGeminiErrorDetail(res);
+        const isInvalidKey = isInvalidGeminiApiKey(res.status, detail);
 
         const shouldTryNextModel =
           !isInvalidKey &&
@@ -1228,9 +1234,9 @@ async function callGeminiNutrition(
       return {
         name: String(parsed.name || 'Estimated Meal').trim(),
         calories: Math.round(toNum(parsed.calories)),
-        protein: Math.round(toNum(parsed.protein)),
-        carbs: Math.round(toNum(parsed.carbs)),
-        fat: Math.round(toNum(parsed.fat)),
+        protein: round1(toNum(parsed.protein)),
+        carbs: round1(toNum(parsed.carbs)),
+        fat: round1(toNum(parsed.fat)),
         servingLabel: String(parsed.servingLabel || '1 serving').trim(),
         confidence:
           parsed.confidence === 'high' || parsed.confidence === 'low'
@@ -1308,12 +1314,13 @@ export async function extractBarcodeDigitsFromPhoto(
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 15000);
     try {
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(
-        key
-      )}`;
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
       const res = await fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': key,
+        },
         body: JSON.stringify({
           contents: [
             {
@@ -1346,7 +1353,13 @@ export async function extractBarcodeDigitsFromPhoto(
         signal: controller.signal,
       });
 
-      if (!res.ok) continue;
+      if (!res.ok) {
+        const detail = await readGeminiErrorDetail(res);
+        if (isInvalidGeminiApiKey(res.status, detail)) {
+          return null;
+        }
+        continue;
+      }
       const data = (await res.json()) as {
         candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
       };
@@ -1399,12 +1412,13 @@ export async function extractNutritionLabelFromPhoto(
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 20000);
     try {
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(
-        key
-      )}`;
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
       const res = await fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': key,
+        },
         body: JSON.stringify({
           contents: [
             {
@@ -1452,7 +1466,11 @@ export async function extractNutritionLabelFromPhoto(
       });
 
       if (!res.ok) {
-        lastErr = new Error(`Gemini API HTTP ${res.status}`);
+        const detail = await readGeminiErrorDetail(res);
+        lastErr = new Error(detail);
+        if (isInvalidGeminiApiKey(res.status, detail)) {
+          throw lastErr;
+        }
         continue;
       }
 

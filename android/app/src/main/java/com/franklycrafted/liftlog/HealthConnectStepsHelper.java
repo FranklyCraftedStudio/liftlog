@@ -31,6 +31,8 @@ import java.util.Set;
 public final class HealthConnectStepsHelper {
 
     public static final String PERMISSION_READ_STEPS = "android.permission.health.READ_STEPS";
+    public static final String PERMISSION_READ_HEALTH_BACKGROUND =
+        "android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND";
     public static final String SAMSUNG_HEALTH_PACKAGE = "com.sec.android.app.shealth";
     public static final String HEALTH_CONNECT_APK_PACKAGE = "com.google.android.apps.healthdata";
 
@@ -71,6 +73,19 @@ public final class HealthConnectStepsHelper {
         }
         return (
             ContextCompat.checkSelfPermission(context, PERMISSION_READ_STEPS) ==
+            PackageManager.PERMISSION_GRANTED
+        );
+    }
+
+    public static boolean hasBackgroundReadPermission(Context context) {
+        if (!isSupported(context)) {
+            return false;
+        }
+        if (Build.VERSION.SDK_INT < 35) {
+            return true;
+        }
+        return (
+            ContextCompat.checkSelfPermission(context, PERMISSION_READ_HEALTH_BACKGROUND) ==
             PackageManager.PERMISSION_GRANTED
         );
     }

@@ -13,7 +13,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import { DEFAULT_API_URL, REST_PRESETS } from '../config';
+import { DEFAULT_API_URL, DEFAULT_BODY_WEIGHT_LB, REST_PRESETS } from '../config';
 import type { AppSettings } from '../types';
 import { useModalBackHandler } from '../utils/backStack';
 import { playRestCompleteCue, triggerHaptic, unlockAudio } from '../utils/feedback';
@@ -51,12 +51,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const [apiUrl, setApiUrl] = useState(settings.apiUrl);
+  const [apiSecret, setApiSecret] = useState(settings.apiSecret ?? '');
+  const [showApiSecret, setShowApiSecret] = useState(false);
   const [geminiApiKey, setGeminiApiKey] = useState(settings.geminiApiKey);
   const [showGeminiKey, setShowGeminiKey] = useState(false);
   const [usdaApiKey, setUsdaApiKey] = useState(settings.usdaApiKey ?? '');
   const [showUsdaKey, setShowUsdaKey] = useState(false);
   const [calorieTarget, setCalorieTarget] = useState(settings.calorieTarget);
   const [proteinTarget, setProteinTarget] = useState(settings.proteinTarget);
+  const [defaultBodyWeightLb, setDefaultBodyWeightLb] = useState(
+    settings.defaultBodyWeightLb ?? DEFAULT_BODY_WEIGHT_LB
+  );
   const [defaultRestSeconds, setDefaultRestSeconds] = useState(settings.defaultRestSeconds);
   const [soundEnabled, setSoundEnabled] = useState(settings.soundEnabled);
   const [hapticsEnabled, setHapticsEnabled] = useState(settings.hapticsEnabled);
@@ -66,10 +71,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   useEffect(() => {
     if (open) {
       setApiUrl(settings.apiUrl);
+      setApiSecret(settings.apiSecret ?? '');
       setGeminiApiKey(settings.geminiApiKey);
       setUsdaApiKey(settings.usdaApiKey ?? '');
       setCalorieTarget(settings.calorieTarget);
       setProteinTarget(settings.proteinTarget);
+      setDefaultBodyWeightLb(settings.defaultBodyWeightLb ?? DEFAULT_BODY_WEIGHT_LB);
       setDefaultRestSeconds(settings.defaultRestSeconds);
       setSoundEnabled(settings.soundEnabled);
       setHapticsEnabled(settings.hapticsEnabled);
@@ -84,10 +91,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     e.preventDefault();
     onSave({
       apiUrl: apiUrl.trim(),
+      apiSecret: apiSecret.trim(),
       geminiApiKey: geminiApiKey.trim(),
       usdaApiKey: usdaApiKey.trim(),
       calorieTarget: Math.max(500, Math.round(calorieTarget || 2200)),
       proteinTarget: Math.max(20, Math.round(proteinTarget || 150)),
+      defaultBodyWeightLb:
+        defaultBodyWeightLb > 60 && defaultBodyWeightLb < 500
+          ? Math.round(defaultBodyWeightLb * 10) / 10
+          : DEFAULT_BODY_WEIGHT_LB,
       defaultRestSeconds,
       soundEnabled,
       hapticsEnabled,
@@ -203,6 +215,39 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       : 'Test Connection & Create Nutrition_Log Tab'}
                   </span>
                 </button>
+
+                {/* Optional Shared API Secret */}
+                <div className="pt-1">
+                  <label
+                    htmlFor="api-secret-input"
+                    className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-zinc-400"
+                  >
+                    Optional Sheet API Secret (LIFTLOG_API_SECRET)
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="api-secret-input"
+                      type={showApiSecret ? 'text' : 'password'}
+                      autoComplete="off"
+                      value={apiSecret}
+                      onChange={(e) => setApiSecret(e.target.value)}
+                      placeholder="Leave blank unless set in Script Properties"
+                      className="min-h-[42px] w-full rounded-xl border border-zinc-800 bg-zinc-950 pl-3 pr-10 text-xs text-white placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowApiSecret((v) => !v)}
+                      aria-label={showApiSecret ? 'Hide API secret' : 'Show API secret'}
+                      className="absolute right-1.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-zinc-400 hover:text-white"
+                    >
+                      {showApiSecret ? (
+                        <EyeOff className="h-3.5 w-3.5" />
+                      ) : (
+                        <Eye className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  </div>
+                </div>
               </div>
             )}
           </div>
@@ -319,19 +364,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </p>
           </div>
 
-          {/* Daily Nutrition Targets */}
+          {/* Daily Nutrition Targets + Fallback Body Weight */}
           <div>
             <span className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
               <Flame className="h-3.5 w-3.5 text-emerald-400" />
-              <span>Daily Nutrition Targets</span>
+              <span>Daily Targets &amp; Body Weight Basis</span>
             </span>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-3 gap-2">
               <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-2.5">
                 <label
                   htmlFor="cal-target"
                   className="block text-[10px] font-bold uppercase tracking-wider text-zinc-400"
                 >
-                  Calories (kcal)
+                  Calories
                 </label>
                 <input
                   id="cal-target"
@@ -342,7 +387,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   step="any"
                   value={calorieTarget}
                   onChange={(e) => setCalorieTarget(Number(e.target.value) || 0)}
-                  className="mt-0.5 w-full bg-transparent text-xl font-extrabold tabular-nums text-white outline-none"
+                  className="mt-0.5 w-full bg-transparent text-lg font-extrabold tabular-nums text-white outline-none"
                 />
               </div>
 
@@ -362,7 +407,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   step="any"
                   value={proteinTarget}
                   onChange={(e) => setProteinTarget(Number(e.target.value) || 0)}
-                  className="mt-0.5 w-full bg-transparent text-xl font-extrabold tabular-nums text-emerald-300 outline-none"
+                  className="mt-0.5 w-full bg-transparent text-lg font-extrabold tabular-nums text-emerald-300 outline-none"
+                />
+              </div>
+
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-2.5">
+                <label
+                  htmlFor="wt-basis"
+                  className="block text-[10px] font-bold uppercase tracking-wider text-sky-400"
+                >
+                  Base Wt (lb)
+                </label>
+                <input
+                  id="wt-basis"
+                  type="number"
+                  inputMode="decimal"
+                  min={65}
+                  max={499}
+                  step="any"
+                  value={defaultBodyWeightLb}
+                  onChange={(e) => setDefaultBodyWeightLb(Number(e.target.value) || 0)}
+                  className="mt-0.5 w-full bg-transparent text-lg font-extrabold tabular-nums text-sky-300 outline-none"
                 />
               </div>
             </div>

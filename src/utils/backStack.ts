@@ -8,16 +8,67 @@ interface StackEntry {
 let nextEntryId = 1;
 const modalStack: StackEntry[] = [];
 let globalListenersAttached = false;
+let hasHistorySentinel = false;
 let ignoringPopCount = 0;
+let cleanupScheduled = false;
+
+function pushHistorySentinel(): void {
+  if (typeof window === 'undefined' || hasHistorySentinel) return;
+  const stateMarker = { ...(window.history.state ?? {}), __liftlogModalSentinel: true };
+  try {
+    window.history.pushState(stateMarker, '');
+    hasHistorySentinel = true;
+  } catch {
+    // Ignore history push errors in restricted environments
+  }
+}
+
+function scheduleSentinelReconcile(): void {
+  if (cleanupScheduled || typeof window === 'undefined') return;
+  cleanupScheduled = true;
+  queueMicrotask(() => {
+    cleanupScheduled = false;
+    if (modalStack.length > 0) {
+      if (!hasHistorySentinel) {
+        pushHistorySentinel();
+      }
+      return;
+    }
+
+    // All modals are closed: pop the single history sentinel if still active on current state
+    if (hasHistorySentinel) {
+      hasHistorySentinel = false;
+      const isOurState = Boolean(
+        (window.history.state as { __liftlogModalSentinel?: boolean } | null)
+          ?.__liftlogModalSentinel
+      );
+      if (isOurState) {
+        ignoringPopCount += 1;
+        try {
+          window.history.back();
+        } catch {
+          ignoringPopCount = Math.max(0, ignoringPopCount - 1);
+        }
+      }
+    }
+  });
+}
 
 function handleGlobalPopState(): void {
   if (ignoringPopCount > 0) {
     ignoringPopCount -= 1;
     return;
   }
+
+  hasHistorySentinel = false;
   const top = modalStack.pop();
   if (top) {
     top.onClose();
+  }
+
+  // If a parent modal is still open underneath, immediately re-arm the single sentinel
+  if (modalStack.length > 0) {
+    pushHistorySentinel();
   }
 }
 
@@ -37,8 +88,9 @@ function ensureGlobalListeners(): void {
 }
 
 /**
- * Registers an open modal/sheet in a LIFO back-button stack so Android Back
- * gestures (APK or PWA) and Escape dismiss the topmost modal instead of exiting.
+ * Registers an open modal/sheet in a LIFO back-button stack using a single
+ * reconciled history sentinel so out-of-order closes and modal-to-modal transitions
+ * never leak phantom history entries or swallow Android Back gestures.
  */
 export function useModalBackHandler(open: boolean, onClose: () => void): void {
   const onCloseRef = useRef(onClose);
@@ -55,29 +107,14 @@ export function useModalBackHandler(open: boolean, onClose: () => void): void {
       onClose: () => onCloseRef.current(),
     };
     modalStack.push(entry);
-
-    const stateMarker = { ...(window.history.state ?? {}), __liftlogModalId: entry.id };
-    try {
-      window.history.pushState(stateMarker, '');
-    } catch {
-      // Ignore history push errors in restricted environments
-    }
+    pushHistorySentinel();
 
     return () => {
       const idx = modalStack.findIndex((item) => item.id === entry.id);
       if (idx !== -1) {
         modalStack.splice(idx, 1);
-        const curId = (window.history.state as { __liftlogModalId?: number } | null)
-          ?.__liftlogModalId;
-        if (curId === entry.id) {
-          ignoringPopCount += 1;
-          try {
-            window.history.back();
-          } catch {
-            ignoringPopCount = Math.max(0, ignoringPopCount - 1);
-          }
-        }
       }
+      scheduleSentinelReconcile();
     };
   }, [open]);
 }

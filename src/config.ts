@@ -1,4 +1,7 @@
-import type { AppSettings } from './types';
+import type { AppSettings, WorkoutTemplate } from './types.ts';
+import { formatHeaderDate, getTodayISO } from './utils/date.ts';
+
+export { formatHeaderDate, getTodayISO };
 
 export const DEFAULT_API_URL = '';
 
@@ -7,6 +10,8 @@ export const DEFAULT_REST_SECONDS = 90;
 export const DEFAULT_CALORIE_TARGET = 2200;
 
 export const DEFAULT_PROTEIN_TARGET = 150;
+
+export const DEFAULT_BODY_WEIGHT_LB = 180;
 
 export const MEAL_CATEGORIES = ['Breakfast', 'Lunch', 'Dinner', 'Snack'] as const;
 
@@ -36,10 +41,12 @@ export const MUSCLE_GROUPS = [
 
 export const DEFAULT_SETTINGS: AppSettings = {
   apiUrl: DEFAULT_API_URL,
+  apiSecret: '',
   geminiApiKey: '',
   usdaApiKey: '',
   calorieTarget: DEFAULT_CALORIE_TARGET,
   proteinTarget: DEFAULT_PROTEIN_TARGET,
+  defaultBodyWeightLb: DEFAULT_BODY_WEIGHT_LB,
   defaultRestSeconds: DEFAULT_REST_SECONDS,
   soundEnabled: true,
   hapticsEnabled: true,
@@ -48,6 +55,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
 export const STORAGE_KEYS = {
   settings: 'liftlog_settings_v1',
   queueCache: 'liftlog_queue_cache_v1',
+  queueDrafts: 'liftlog_queue_drafts_v1',
+  exercisePrefs: 'liftlog_exercise_prefs_v1',
+  workoutTemplates: 'liftlog_workout_templates_v1',
   exercisesCache: 'liftlog_exercises_cache_v1',
   sessionLog: 'liftlog_session_log_v1',
   offlineQueue: 'liftlog_offline_queue_v1',
@@ -81,8 +91,8 @@ export const ACTIVITY_INTENSITIES = ['Light', 'Moderate', 'Vigorous'] as const;
 
 export function calculateStepCalories(steps: number, weightLb: number): number {
   const safeSteps = Math.max(0, Math.round(steps));
-  const safeWeight = weightLb > 60 && weightLb < 500 ? weightLb : 200;
-  // Standard walking energy expenditure (~0.044 kcal/step at 200 lb)
+  const safeWeight = weightLb > 60 && weightLb < 500 ? weightLb : DEFAULT_BODY_WEIGHT_LB;
+  // Standard walking energy expenditure (~0.04 kcal/step at 180 lb)
   return Math.round(safeSteps * safeWeight * 0.00022);
 }
 
@@ -93,7 +103,8 @@ export function estimateActivityCalories(
   weightLb: number
 ): number {
   const mins = Math.max(0, durationMinutes);
-  const weightKg = (weightLb > 60 && weightLb < 500 ? weightLb : 200) * 0.453592;
+  const weightKg =
+    (weightLb > 60 && weightLb < 500 ? weightLb : DEFAULT_BODY_WEIGHT_LB) * 0.453592;
 
   const baseMetByKind: Record<string, Record<'Light' | 'Moderate' | 'Vigorous', number>> = {
     Weightlifting: { Light: 3.5, Moderate: 4.5, Vigorous: 6.0 },
@@ -123,21 +134,73 @@ export const MOCK_EXERCISES: string[] = [
   'Lat Pulldown (Work Gym)',
 ];
 
-export function getTodayISO(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-export function formatHeaderDate(date = new Date()): string {
-  return date.toLocaleDateString(undefined, {
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric',
-  });
-}
+export const BUILTIN_WORKOUT_TEMPLATES: WorkoutTemplate[] = [
+  {
+    id: 'builtin-push',
+    name: 'Push Day (Chest · Shoulders · Triceps)',
+    isBuiltIn: true,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    items: [
+      { muscleGroup: 'Chest', exercise: 'Dumbbell Chest Press', sets: 3, reps: 8, weight: 70 },
+      { muscleGroup: 'Chest', exercise: 'Pec Fly (Machine)', sets: 3, reps: 12, weight: 130 },
+      { muscleGroup: 'Shoulders', exercise: 'Overhead Shoulder Press', sets: 3, reps: 8, weight: 95 },
+      { muscleGroup: 'Shoulders', exercise: 'Lateral Raises (Work Gym)', sets: 3, reps: 15, weight: 25 },
+      {
+        muscleGroup: 'Triceps',
+        exercise: 'Overhead Cable Triceps Extension (Work Gym)',
+        sets: 3,
+        reps: 12,
+        weight: 55,
+      },
+    ],
+  },
+  {
+    id: 'builtin-pull',
+    name: 'Pull Day (Back · Rear Delts · Biceps)',
+    isBuiltIn: true,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    items: [
+      { muscleGroup: 'Back', exercise: 'Lat Pulldown (Work Gym)', sets: 3, reps: 10, weight: 140 },
+      { muscleGroup: 'Back', exercise: 'Low Pull (Technogym)', sets: 3, reps: 10, weight: 140 },
+      { muscleGroup: 'Back', exercise: 'Dumbbell Back Row', sets: 3, reps: 10, weight: 65 },
+      { muscleGroup: 'Shoulders', exercise: 'Cable Face Pull', sets: 3, reps: 15, weight: 50 },
+      {
+        muscleGroup: 'Biceps',
+        exercise: 'Face-Away Bayesian Curl (Dual Cable — Work Gym)',
+        sets: 3,
+        reps: 12,
+        weight: 30,
+      },
+    ],
+  },
+  {
+    id: 'builtin-legs',
+    name: 'Leg Day (Quads · Hamstrings · Calves)',
+    isBuiltIn: true,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    items: [
+      { muscleGroup: 'Quads', exercise: 'Leg Press (Work Gym)', sets: 3, reps: 10, weight: 270 },
+      { muscleGroup: 'Hamstrings', exercise: 'Seated Leg Curl (Work Gym)', sets: 3, reps: 12, weight: 120 },
+      { muscleGroup: 'Quads', exercise: 'Leg Extension (Work Gym)', sets: 3, reps: 12, weight: 130 },
+      { muscleGroup: 'Back', exercise: 'Back Extension Machine', sets: 3, reps: 12, weight: 150 },
+      { muscleGroup: 'Calves', exercise: 'Standing Calf Raise', sets: 3, reps: 15, weight: 135 },
+    ],
+  },
+  {
+    id: 'builtin-upper',
+    name: 'Upper Body Hypertrophy',
+    isBuiltIn: true,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    items: [
+      { muscleGroup: 'Chest', exercise: 'Dumbbell Chest Press', sets: 3, reps: 10, weight: 70 },
+      { muscleGroup: 'Back', exercise: 'Lat Pulldown (Work Gym)', sets: 3, reps: 10, weight: 140 },
+      { muscleGroup: 'Back', exercise: 'Low Pull (Technogym)', sets: 3, reps: 10, weight: 140 },
+      { muscleGroup: 'Shoulders', exercise: 'Lateral Raises (Work Gym)', sets: 3, reps: 15, weight: 25 },
+      { muscleGroup: 'Triceps', exercise: 'Overhead Cable Triceps Extension (Work Gym)', sets: 3, reps: 12, weight: 55 },
+      { muscleGroup: 'Biceps', exercise: 'Face-Away Bayesian Curl (Dual Cable — Work Gym)', sets: 3, reps: 12, weight: 30 },
+    ],
+  },
+];
 
 export function inferMuscleGroup(exerciseName: string): string {
   const lower = exerciseName.toLowerCase();

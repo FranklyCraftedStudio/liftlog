@@ -1,11 +1,5 @@
-import type { SessionLogEntry } from '../types';
-
-function toLocalISO(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-}
+import type { SessionLogEntry } from '../types.ts';
+import { toLocalISO } from './date.ts';
 
 /**
  * Consecutive days (local time) with at least one logged set.

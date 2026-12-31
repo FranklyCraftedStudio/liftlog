@@ -43,7 +43,7 @@
             </intent-filter>
         </activity-alias>
 
-        <!-- LiftLog Home Screen Widget (Calories, Protein, Steps, Weight) -->
+        <!-- LiftLog Home Screen Widget (Calories, Protein, Steps, Weight + Quick Actions) -->
         <receiver
             android:name=".LiftLogWidgetProvider"
             android:exported="true"
@@ -70,10 +70,16 @@
             </intent-filter>
         </receiver>
 
-        <!-- Background rest timer completion notification receiver -->
+        <!-- Background rest timer ongoing countdown & completion receiver -->
         <receiver
             android:name=".RestTimerReceiver"
-            android:exported="false" />
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.franklycrafted.liftlog.ACTION_REST_TIMER_DONE" />
+                <action android:name="com.franklycrafted.liftlog.ACTION_REST_ADD_30S" />
+                <action android:name="com.franklycrafted.liftlog.ACTION_REST_SKIP" />
+            </intent-filter>
+        </receiver>
 
         <provider
             android:name="androidx.core.content.FileProvider"
@@ -99,6 +105,8 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
     <uses-permission android:name="android.permission.health.READ_STEPS" />
+    <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 </manifest>

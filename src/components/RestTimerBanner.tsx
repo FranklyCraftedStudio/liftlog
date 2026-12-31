@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BellRing, Pause, Play, Plus, SkipForward, Timer } from 'lucide-react';
+import { BellRing, Minus, Pause, Play, Plus, SkipForward, Timer } from 'lucide-react';
 import { REST_PRESETS } from '../config';
 import { playRestCompleteCue, triggerHaptic, unlockAudio } from '../utils/feedback';
 
@@ -10,15 +10,16 @@ export interface RestTimerState {
   remainingMs: number; // snapshot when paused or finished
   paused: boolean;
   completed: boolean;
+  exerciseName?: string;
 }
 
 interface RestTimerBannerProps {
   timer: RestTimerState;
   soundEnabled: boolean;
   hapticsEnabled: boolean;
-  onSelectPreset: (seconds: number) => void;
+  onSelectPreset: (seconds: number, exerciseName?: string, rememberForExercise?: boolean) => void;
   onTogglePause: () => void;
-  onAdd30s: () => void;
+  onAdjustSeconds: (deltaSeconds: number) => void;
   onSkip: () => void;
   onComplete: () => void;
 }
@@ -36,7 +37,7 @@ export const RestTimerBanner: React.FC<RestTimerBannerProps> = ({
   hapticsEnabled,
   onSelectPreset,
   onTogglePause,
-  onAdd30s,
+  onAdjustSeconds,
   onSkip,
   onComplete,
 }) => {
@@ -102,7 +103,7 @@ export const RestTimerBanner: React.FC<RestTimerBannerProps> = ({
       </div>
 
       <div className="mx-auto max-w-lg px-3 py-2.5">
-        {/* Top Row: Clock + Controls */}
+        {/* Top Row: Clock + +/-15s + Pause + Skip */}
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2.5">
             <div
@@ -127,35 +128,53 @@ export const RestTimerBanner: React.FC<RestTimerBannerProps> = ({
                 >
                   {formatClock(displayMs)}
                 </span>
-                <span className="truncate text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+                <span className="truncate text-[10px] font-bold uppercase tracking-wider text-zinc-400">
                   {timer.completed
                     ? 'Rest Done!'
                     : timer.paused
                       ? 'Paused'
-                      : 'Resting'}
+                      : timer.exerciseName
+                        ? timer.exerciseName
+                        : 'Resting'}
                 </span>
               </div>
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1">
             {!timer.completed && (
-              <button
-                type="button"
-                onClick={() => {
-                  unlockAudio();
-                  triggerHaptic(12, hapticsEnabled);
-                  onTogglePause();
-                }}
-                aria-label={timer.paused ? 'Resume rest timer' : 'Pause rest timer'}
-                className="flex h-[44px] w-[44px] items-center justify-center rounded-xl border border-zinc-700 bg-zinc-800 text-zinc-100 transition active:scale-95"
-              >
-                {timer.paused ? (
-                  <Play className="h-4 w-4 fill-current" />
-                ) : (
-                  <Pause className="h-4 w-4 fill-current" />
-                )}
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    unlockAudio();
+                    triggerHaptic(10, hapticsEnabled);
+                    onAdjustSeconds(-15);
+                  }}
+                  aria-label="Subtract 15 seconds"
+                  className="flex min-h-[42px] items-center gap-0.5 rounded-xl border border-zinc-700 bg-zinc-800 px-2 text-xs font-bold text-zinc-200 transition active:scale-95"
+                >
+                  <Minus className="h-3 w-3" />
+                  <span>15s</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    unlockAudio();
+                    triggerHaptic(12, hapticsEnabled);
+                    onTogglePause();
+                  }}
+                  aria-label={timer.paused ? 'Resume rest timer' : 'Pause rest timer'}
+                  className="flex h-[42px] w-[42px] items-center justify-center rounded-xl border border-zinc-700 bg-zinc-800 text-zinc-100 transition active:scale-95"
+                >
+                  {timer.paused ? (
+                    <Play className="h-4 w-4 fill-current" />
+                  ) : (
+                    <Pause className="h-4 w-4 fill-current" />
+                  )}
+                </button>
+              </>
             )}
 
             <button
@@ -163,13 +182,13 @@ export const RestTimerBanner: React.FC<RestTimerBannerProps> = ({
               onClick={() => {
                 unlockAudio();
                 triggerHaptic(12, hapticsEnabled);
-                onAdd30s();
+                onAdjustSeconds(15);
               }}
-              aria-label="Add 30 seconds"
-              className="flex min-h-[44px] items-center gap-0.5 rounded-xl border border-zinc-700 bg-zinc-800 px-2.5 text-xs font-bold text-zinc-100 transition active:scale-95"
+              aria-label="Add 15 seconds"
+              className="flex min-h-[42px] items-center gap-0.5 rounded-xl border border-zinc-700 bg-zinc-800 px-2 text-xs font-bold text-zinc-100 transition active:scale-95"
             >
-              <Plus className="h-3.5 w-3.5" />
-              <span>30s</span>
+              <Plus className="h-3 w-3" />
+              <span>15s</span>
             </button>
 
             <button
@@ -179,7 +198,7 @@ export const RestTimerBanner: React.FC<RestTimerBannerProps> = ({
                 onSkip();
               }}
               aria-label="Skip rest timer"
-              className="flex min-h-[44px] items-center gap-1 rounded-xl border border-zinc-700/80 bg-zinc-950 px-3 text-xs font-bold text-zinc-300 transition hover:text-white active:scale-95"
+              className="flex min-h-[42px] items-center gap-1 rounded-xl border border-zinc-700/80 bg-zinc-950 px-2.5 text-xs font-bold text-zinc-300 transition hover:text-white active:scale-95"
             >
               <SkipForward className="h-3.5 w-3.5" />
               <span>{timer.completed ? 'Done' : 'Skip'}</span>
@@ -187,7 +206,7 @@ export const RestTimerBanner: React.FC<RestTimerBannerProps> = ({
           </div>
         </div>
 
-        {/* Bottom Row: Preset Toggles */}
+        {/* Bottom Row: Preset Toggles (auto-saved per exercise when resting) */}
         <div className="mt-2 grid grid-cols-4 gap-1.5">
           {REST_PRESETS.map((preset) => {
             const isCurrent = timer.totalSeconds === preset.seconds && !timer.completed;
@@ -198,9 +217,9 @@ export const RestTimerBanner: React.FC<RestTimerBannerProps> = ({
                 onClick={() => {
                   unlockAudio();
                   triggerHaptic(12, hapticsEnabled);
-                  onSelectPreset(preset.seconds);
+                  onSelectPreset(preset.seconds, timer.exerciseName, true);
                 }}
-                className={`min-h-[44px] rounded-lg border text-xs font-bold transition active:scale-95 ${
+                className={`min-h-[42px] rounded-lg border text-xs font-bold transition active:scale-95 ${
                   isCurrent
                     ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-300'
                     : 'border-zinc-800 bg-zinc-950/80 text-zinc-400 hover:text-zinc-200'

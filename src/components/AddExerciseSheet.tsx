@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Award, Calendar, Check, History, Search, X } from 'lucide-react';
+import { Award, Calendar, Check, Disc, History, Search, X } from 'lucide-react';
 import {
   getMuscleBadgeStyle,
   getTodayISO,
@@ -7,21 +7,32 @@ import {
   MUSCLE_GROUPS,
   RIR_OPTIONS,
 } from '../config';
-import type { LogSetPayload, SessionLogEntry } from '../types';
+import type { ExercisePreference, LogSetPayload, SessionLogEntry, WeightUnit } from '../types';
 import { useModalBackHandler } from '../utils/backStack';
+import { round1 } from '../utils/date';
 import { triggerHaptic } from '../utils/feedback';
-import { formatWeightDelta, normalizeExerciseKey } from '../utils/pr';
+import {
+  evaluateExercisePr,
+  formatWeightDelta,
+  kgToLb,
+  lbToKg,
+  normalizeExerciseKey,
+  type ExercisePrRecord,
+} from '../utils/pr';
 import { NumberStepper } from './NumberStepper';
 
 interface AddExerciseSheetProps {
   open: boolean;
   exercises: string[];
   sessionLog?: SessionLogEntry[];
-  bestWeightByExercise?: ReadonlyMap<string, number>;
+  prRecordsByExercise?: ReadonlyMap<string, ExercisePrRecord>;
+  exercisePrefs?: Record<string, ExercisePreference>;
   targetDate?: string;
   editingEntry?: SessionLogEntry | null;
   hapticsEnabled: boolean;
   onClose: () => void;
+  onChangeUnitPref?: (exerciseName: string, unit: WeightUnit) => void;
+  onOpenPlateCalc?: (weight: number, unit: WeightUnit, onApply: (wt: number, u: WeightUnit) => void) => void;
   onLogExercise: (payload: LogSetPayload) => void;
   onUpdateExercise?: (localId: string, payload: LogSetPayload) => void;
 }
@@ -30,11 +41,14 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
   open,
   exercises,
   sessionLog = [],
-  bestWeightByExercise,
+  prRecordsByExercise,
+  exercisePrefs = {},
   targetDate,
   editingEntry = null,
   hapticsEnabled,
   onClose,
+  onChangeUnitPref,
+  onOpenPlateCalc,
   onLogExercise,
   onUpdateExercise,
 }) => {
@@ -42,17 +56,16 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [date, setDate] = useState<string>(() => targetDate || getTodayISO());
   const [muscleGroup, setMuscleGroup] = useState<string>('Chest');
+  const [unit, setUnit] = useState<WeightUnit>('lb');
   const [weight, setWeight] = useState<number>(45);
   const [reps, setReps] = useState<number>(10);
   const [sets, setSets] = useState<number>(3);
   const [rir, setRir] = useState<string>('');
   const [notes, setNotes] = useState<string>('');
-  const wasEditingRef = useRef(false);
   const lastAutofilledRef = useRef<string>('');
 
   useModalBackHandler(open, onClose);
 
-  // Latest entry per exercise name (case-insensitive) for auto-fill
   const latestByExercise = useMemo(() => {
     const map = new Map<string, SessionLogEntry>();
     for (const entry of sessionLog) {
@@ -70,45 +83,61 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
     return map;
   }, [sessionLog]);
 
+  // Always reset cleanly on fresh open so cancelled drafts never leak into future opens
   useEffect(() => {
     if (!open) return;
+    lastAutofilledRef.current = '';
+    setShowSuggestions(false);
+
     if (editingEntry) {
-      wasEditingRef.current = true;
       const p = editingEntry.payload;
       setQuery(p.exercise);
       setDate(p.date || getTodayISO());
       setMuscleGroup(p.muscleGroup);
+      setUnit('lb');
       setWeight(p.weight);
       setReps(p.reps);
       setSets(p.sets);
       setRir(p.rir ?? '');
       setNotes(p.notes ?? '');
-      setShowSuggestions(false);
     } else {
       setDate(targetDate || getTodayISO());
-      if (wasEditingRef.current) {
-        wasEditingRef.current = false;
-        lastAutofilledRef.current = '';
-        setQuery('');
-        setMuscleGroup('Chest');
-        setWeight(45);
-        setReps(10);
-        setSets(3);
-        setRir('');
-        setNotes('');
-        setShowSuggestions(false);
-      }
+      setQuery('');
+      setMuscleGroup('Chest');
+      setUnit('lb');
+      setWeight(45);
+      setReps(10);
+      setSets(3);
+      setRir('');
+      setNotes('');
     }
   }, [open, editingEntry, targetDate]);
 
   const todayIso = getTodayISO();
   const isTodaySelected = date === todayIso;
-  const currentBestWeight = useMemo(() => {
+  const effectiveWeightLb = unit === 'kg' ? kgToLb(weight) : weight;
+
+  const currentPrRecord = useMemo(() => {
     const key = normalizeExerciseKey(query);
-    if (!key) return 0;
-    return bestWeightByExercise?.get(key) ?? 0;
-  }, [bestWeightByExercise, query]);
-  const isNewPr = !editingEntry && currentBestWeight > 0 && weight > currentBestWeight;
+    if (!key) return undefined;
+    return prRecordsByExercise?.get(key);
+  }, [prRecordsByExercise, query]);
+
+  const prEval = useMemo(
+    () =>
+      editingEntry
+        ? {
+            isWeightPr: false,
+            is1RmPr: false,
+            isRepPr: false,
+            weightDelta: 0,
+            oneRmDelta: 0,
+            repDelta: 0,
+            est1Rm: 0,
+          }
+        : evaluateExercisePr(currentPrRecord, effectiveWeightLb, reps),
+    [currentPrRecord, editingEntry, effectiveWeightLb, reps]
+  );
 
   const matchedLastEntry = useMemo(() => {
     if (editingEntry) return null;
@@ -129,14 +158,17 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
     if (editingEntry) return;
     const key = name.trim().toLowerCase();
     if (!key || lastAutofilledRef.current === key) return;
+    const prefUnit = exercisePrefs[key]?.unit ?? 'lb';
     const prev = latestByExercise.get(key);
     if (prev) {
       lastAutofilledRef.current = key;
       setMuscleGroup(prev.payload.muscleGroup || inferMuscleGroup(name));
-      setWeight(prev.payload.weight);
+      setUnit(prefUnit);
+      setWeight(prefUnit === 'kg' ? lbToKg(prev.payload.weight) : prev.payload.weight);
       setReps(prev.payload.reps);
       setSets(prev.payload.sets);
     } else {
+      setUnit(prefUnit);
       const guessed = inferMuscleGroup(name);
       if (guessed !== 'Other') setMuscleGroup(guessed);
     }
@@ -149,15 +181,29 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
     setShowSuggestions(false);
   };
 
-  const handleResetAndClose = () => {
-    setShowSuggestions(false);
-    onClose();
+  const handleSwitchUnit = () => {
+    const nextUnit: WeightUnit = unit === 'lb' ? 'kg' : 'lb';
+    triggerHaptic(8, hapticsEnabled);
+    setWeight((prev) => (nextUnit === 'kg' ? lbToKg(prev) : kgToLb(prev)));
+    setUnit(nextUnit);
+    if (query.trim()) {
+      onChangeUnitPref?.(query.trim(), nextUnit);
+    }
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const exerciseName = query.trim();
     if (!exerciseName) return;
+
+    const finalWeightLb = unit === 'kg' ? kgToLb(weight) : Math.max(0, round1(weight));
+    const trimmedNotes = notes.trim();
+    const finalNotes =
+      unit === 'kg'
+        ? trimmedNotes
+          ? `${trimmedNotes} · ${weight} kg`
+          : `${weight} kg`
+        : trimmedNotes;
 
     const payload: LogSetPayload = {
       entryId: editingEntry?.payload.entryId ?? editingEntry?.localId,
@@ -167,9 +213,9 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
       exercise: exerciseName,
       sets: Math.max(1, Math.round(sets)),
       reps: Math.max(1, Math.round(reps)),
-      weight: Math.max(0, weight),
+      weight: finalWeightLb,
       rir,
-      notes: notes.trim(),
+      notes: finalNotes,
     };
 
     if (editingEntry && onUpdateExercise) {
@@ -178,19 +224,13 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
       onLogExercise(payload);
     }
 
-    // Reset form for next quick ad-hoc entry
-    lastAutofilledRef.current = '';
-    setQuery('');
-    setRir('');
-    setNotes('');
-    setShowSuggestions(false);
     onClose();
   };
 
   return (
     <div
       className="fixed inset-0 z-40 flex items-end justify-center bg-black/75 backdrop-blur-xs sm:items-center sm:p-4"
-      onClick={handleResetAndClose}
+      onClick={onClose}
     >
       <div
         role="dialog"
@@ -233,7 +273,7 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
             </div>
             <button
               type="button"
-              onClick={handleResetAndClose}
+              onClick={onClose}
               aria-label="Close Add Exercise"
               className="flex h-[44px] w-[44px] items-center justify-center rounded-xl bg-zinc-800/80 text-zinc-300 transition hover:text-white active:scale-95"
             >
@@ -243,7 +283,7 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
         </div>
 
         {/* Scrollable Form Body */}
-        <form onSubmit={handleSubmit} className="app-scroll flex-1 space-y-4 px-4 py-4">
+        <form noValidate onSubmit={handleSubmit} className="app-scroll flex-1 space-y-4 px-4 py-4">
           {/* Exercise Autocomplete */}
           <div className="relative">
             <label
@@ -308,7 +348,7 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
               </div>
             )}
 
-            {(matchedLastEntry || currentBestWeight > 0 || isNewPr) && (
+            {(matchedLastEntry || (currentPrRecord?.bestWeight ?? 0) > 0) && (
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
                 {matchedLastEntry && (
                   <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-bold text-emerald-300">
@@ -319,20 +359,28 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
                     </span>
                   </span>
                 )}
-                {currentBestWeight > 0 && !isNewPr && (
+                {currentPrRecord && currentPrRecord.bestWeight > 0 && !prEval.isWeightPr && (
                   <span className="inline-flex items-center gap-1 rounded-full border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-[11px] font-bold tabular-nums text-zinc-300">
                     <Award className="h-3 w-3 shrink-0 text-amber-400" />
-                    <span>PR: {currentBestWeight} lb</span>
+                    <span>PR: {currentPrRecord.bestWeight} lb</span>
                   </span>
                 )}
-                {isNewPr && (
+                {prEval.isWeightPr ? (
                   <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-500/15 px-2.5 py-1 text-[11px] font-extrabold tabular-nums text-amber-300">
                     <Award className="h-3 w-3 shrink-0 text-amber-300" />
-                    <span>
-                      New PR ({formatWeightDelta(weight - currentBestWeight)})!
-                    </span>
+                    <span>Weight PR ({formatWeightDelta(prEval.weightDelta)})!</span>
                   </span>
-                )}
+                ) : prEval.isRepPr ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/50 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-extrabold tabular-nums text-emerald-300">
+                    <Award className="h-3 w-3 shrink-0" />
+                    <span>Rep PR (+{prEval.repDelta} reps)!</span>
+                  </span>
+                ) : prEval.is1RmPr ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-sky-400/50 bg-sky-500/15 px-2.5 py-1 text-[11px] font-extrabold tabular-nums text-sky-300">
+                    <Award className="h-3 w-3 shrink-0" />
+                    <span>Est 1RM PR ({prEval.est1Rm} lb)!</span>
+                  </span>
+                ) : null}
               </div>
             )}
           </div>
@@ -366,11 +414,37 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
             </div>
           </div>
 
-          {/* Big Steppers */}
+          {/* Big Steppers + Unit / Plate Calculator Toolbar */}
           <div className="space-y-3">
+            <div className="flex items-center justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={handleSwitchUnit}
+                className="rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-[11px] font-extrabold uppercase text-zinc-200 transition active:scale-95"
+              >
+                Unit: {unit}
+              </button>
+              {onOpenPlateCalc && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenPlateCalc(weight, unit, (nextWt, nextU) => {
+                      setWeight(nextWt);
+                      setUnit(nextU);
+                      if (query.trim()) onChangeUnitPref?.(query.trim(), nextU);
+                    })
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-[11px] font-bold text-emerald-300 transition active:scale-95"
+                >
+                  <Disc className="h-3.5 w-3.5" />
+                  <span>Plate Calc</span>
+                </button>
+              )}
+            </div>
+
             <NumberStepper
               label="Weight"
-              unit="lb"
+              unit={unit === 'kg' ? `kg (≈ ${effectiveWeightLb} lb)` : 'lb'}
               value={weight}
               step={2.5}
               min={0}

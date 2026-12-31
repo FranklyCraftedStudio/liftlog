@@ -20,6 +20,7 @@ import type {
   StepsLogEntry,
   WeightLogEntry,
 } from '../types';
+import { formatDayHeading, round1 } from '../utils/date';
 
 interface SessionLogViewProps {
   entries: SessionLogEntry[];
@@ -48,25 +49,6 @@ function formatTime(iso: string): string {
   } catch {
     return '';
   }
-}
-
-function formatDayHeading(iso: string, todayIso: string): string {
-  const [y, m, d] = iso.split('-').map(Number);
-  if (!y || !m || !d) return iso;
-  const dt = new Date(y, m - 1, d);
-  const formatted = dt.toLocaleDateString(undefined, {
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric',
-  });
-  if (iso === todayIso) return `Today · ${formatted}`;
-  const yest = new Date();
-  yest.setDate(yest.getDate() - 1);
-  const yestIso = `${yest.getFullYear()}-${String(yest.getMonth() + 1).padStart(2, '0')}-${String(
-    yest.getDate()
-  ).padStart(2, '0')}`;
-  if (iso === yestIso) return `Yesterday · ${formatted}`;
-  return formatted;
 }
 
 export const SessionLogView: React.FC<SessionLogViewProps> = ({
@@ -123,8 +105,8 @@ export const SessionLogView: React.FC<SessionLogViewProps> = ({
         const steps = stepsByDate[date] ?? null;
         const burns = activityBurnLog.filter((a) => a.payload.date === date);
 
-        const totalCalories = meals.reduce((s, m) => s + m.payload.calories, 0);
-        const totalProtein = meals.reduce((s, m) => s + m.payload.protein, 0);
+        const totalCalories = Math.round(meals.reduce((s, m) => s + m.payload.calories, 0));
+        const totalProtein = round1(meals.reduce((s, m) => s + m.payload.protein, 0));
         const daySets = lifts.reduce((s, l) => s + l.payload.sets, 0);
 
         return {
@@ -431,7 +413,7 @@ export const SessionLogView: React.FC<SessionLogViewProps> = ({
               </div>
             </div>
 
-            {entries.length > 0 && (
+            {entries.some((e) => e.status === 'synced' && e.payload.date === todayIso) && (
               <button
                 type="button"
                 onClick={() => {
@@ -442,6 +424,7 @@ export const SessionLogView: React.FC<SessionLogViewProps> = ({
                   setConfirmClear(false);
                   onClearSession();
                 }}
+                title="Clears only today's already-synced sets from this local view (preserves past history, PRs & pending items)"
                 className={`flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition active:scale-95 ${
                   confirmClear
                     ? 'border-rose-500/60 bg-rose-500/20 text-rose-200'
@@ -449,7 +432,7 @@ export const SessionLogView: React.FC<SessionLogViewProps> = ({
                 }`}
               >
                 <Trash2 className="h-3.5 w-3.5" />
-                <span>{confirmClear ? 'Confirm Clear?' : 'Clear Session'}</span>
+                <span>{confirmClear ? 'Clear Today Synced?' : 'Clear Today'}</span>
               </button>
             )}
           </div>

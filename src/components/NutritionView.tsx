@@ -21,7 +21,12 @@ import {
   Utensils,
   X,
 } from 'lucide-react';
-import { getMuscleBadgeStyle, getTodayISO, STORAGE_KEYS } from '../config';
+import {
+  DEFAULT_BODY_WEIGHT_LB,
+  getMuscleBadgeStyle,
+  getTodayISO,
+  STORAGE_KEYS,
+} from '../config';
 import type {
   ActivityBurnEntry,
   DailyNutritionStat,
@@ -31,6 +36,12 @@ import type {
   SessionLogEntry,
   WeightLogEntry,
 } from '../types';
+import {
+  buildWeekStripDates,
+  formatDateBarLabel,
+  round1,
+  shiftIsoDate,
+} from '../utils/date';
 import { triggerHaptic } from '../utils/feedback';
 import type { AddMealInitialMode } from './AddMealSheet';
 import { NumberStepper } from './NumberStepper';
@@ -45,6 +56,7 @@ interface NutritionViewProps {
   sheetDaySummary?: DailyNutritionStat | null;
   calorieTarget: number;
   proteinTarget: number;
+  defaultBodyWeightLb?: number;
   pendingCount: number;
   isRetrying: boolean;
   latestWeight: WeightLogEntry | null;
@@ -79,48 +91,6 @@ const SOURCE_LABELS: Record<NutritionSource, string> = {
 
 const QUICK_MULTIPLIERS = [0.5, 1, 1.5, 2] as const;
 
-function shiftIsoDate(iso: string, deltaDays: number): string {
-  const [y, m, d] = iso.split('-').map(Number);
-  const dt = y && m && d ? new Date(y, m - 1, d) : new Date();
-  dt.setDate(dt.getDate() + deltaDays);
-  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(
-    dt.getDate()
-  ).padStart(2, '0')}`;
-}
-
-function formatDateBarLabel(iso: string, todayIso: string): { prefix: string; dateText: string } {
-  const [y, m, d] = iso.split('-').map(Number);
-  const dt = y && m && d ? new Date(y, m - 1, d) : new Date();
-  const dateText = dt.toLocaleDateString(undefined, {
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric',
-  });
-  if (iso === todayIso) {
-    return { prefix: 'Today', dateText };
-  }
-  if (iso === shiftIsoDate(todayIso, -1)) {
-    return { prefix: 'Yesterday', dateText };
-  }
-  return { prefix: 'Day Log', dateText };
-}
-
-function buildWeekStripDates(selectedIso: string, todayIso: string): string[] {
-  // Show 7 days ending at today if selectedDate is within the last 6 days,
-  // otherwise center a 7-day window around selectedDate (clamped to today).
-  let endIso = todayIso;
-  const sixDaysAgo = shiftIsoDate(todayIso, -6);
-  if (selectedIso < sixDaysAgo) {
-    const plusThree = shiftIsoDate(selectedIso, 3);
-    endIso = plusThree > todayIso ? todayIso : plusThree;
-  }
-  const list: string[] = [];
-  for (let i = 6; i >= 0; i--) {
-    list.push(shiftIsoDate(endIso, -i));
-  }
-  return list;
-}
-
 export const NutritionView: React.FC<NutritionViewProps> = ({
   entries,
   sessionEntries,
@@ -131,6 +101,7 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
   sheetDaySummary,
   calorieTarget,
   proteinTarget,
+  defaultBodyWeightLb = DEFAULT_BODY_WEIGHT_LB,
   pendingCount,
   isRetrying,
   latestWeight,
@@ -174,7 +145,9 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
   for (const w of weightLog) workoutOrWeightDatesSet.add(w.date);
 
   const [showWeightEditor, setShowWeightEditor] = useState(false);
-  const [weightDraft, setWeightDraft] = useState<number>(latestWeight?.weight ?? 202.5);
+  const [weightDraft, setWeightDraft] = useState<number>(
+    latestWeight?.weight ?? defaultBodyWeightLb
+  );
   const [weightNotes, setWeightNotes] = useState('');
   const [quickMultipliers, setQuickMultipliers] = useState<Record<string, number>>({});
   const [showCaloriesEaten, setShowCaloriesEaten] = useState<boolean>(() => {
@@ -221,9 +194,9 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
   );
   const localTotals = {
     calories: Math.round(rawLocalTotals.calories),
-    protein: Math.round(rawLocalTotals.protein * 10) / 10,
-    carbs: Math.round(rawLocalTotals.carbs * 10) / 10,
-    fat: Math.round(rawLocalTotals.fat * 10) / 10,
+    protein: round1(rawLocalTotals.protein),
+    carbs: round1(rawLocalTotals.carbs),
+    fat: round1(rawLocalTotals.fat),
   };
 
   const useSheetFallback =
@@ -950,33 +923,43 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
                       </button>
                     )}
                     {(() => {
-                      const isSaved = savedMeals.some(
-                        (m) => m.name.trim().toLowerCase() === entry.payload.name.trim().toLowerCase()
+                      const matchedSaved = savedMeals.find(
+                        (m) =>
+                          m.name.trim().toLowerCase() === entry.payload.name.trim().toLowerCase()
                       );
+                      const isSaved = Boolean(matchedSaved);
                       return (
                         <button
                           type="button"
-                          onClick={() =>
-                            onSaveMeal({
-                              name: entry.payload.name,
-                              meal: entry.payload.meal,
-                              calories: entry.payload.calories,
-                              protein: entry.payload.protein,
-                              carbs: entry.payload.carbs,
-                              fat: entry.payload.fat,
-                              servingLabel: entry.payload.servingLabel,
-                              notes: entry.payload.notes,
-                            })
-                          }
+                          onClick={() => {
+                            if (matchedSaved) {
+                              onDeleteSavedMeal(matchedSaved.id);
+                            } else {
+                              onSaveMeal({
+                                name: entry.payload.name,
+                                meal: entry.payload.meal,
+                                calories: entry.payload.calories,
+                                protein: entry.payload.protein,
+                                carbs: entry.payload.carbs,
+                                fat: entry.payload.fat,
+                                servingLabel: entry.payload.servingLabel,
+                                notes: entry.payload.notes,
+                              });
+                            }
+                          }}
                           aria-label={
                             isSaved
-                              ? `${entry.payload.name} saved in Quick Meals`
+                              ? `Remove ${entry.payload.name} from Quick Meals`
                               : `Save ${entry.payload.name} to Quick Meals`
                           }
-                          title={isSaved ? 'Saved in Quick Meals' : 'Save to Quick Meals'}
+                          title={
+                            isSaved
+                              ? 'Saved in Quick Meals (tap to remove)'
+                              : 'Save to Quick Meals'
+                          }
                           className={`flex h-8 w-8 items-center justify-center rounded-lg transition ${
                             isSaved
-                              ? 'text-emerald-400 hover:bg-zinc-800'
+                              ? 'text-emerald-400 hover:bg-zinc-800 hover:text-rose-400'
                               : 'text-zinc-500 hover:bg-zinc-800 hover:text-emerald-300'
                           }`}
                         >

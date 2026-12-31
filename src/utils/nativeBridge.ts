@@ -17,6 +17,7 @@ export interface NativeStepsResult {
 export interface HealthStatusResult {
   supported: boolean;
   healthPermissionGranted: boolean;
+  backgroundPermissionGranted?: boolean;
   samsungHealthInstalled: boolean;
   activityPermissionGranted: boolean;
 }
@@ -54,6 +55,21 @@ export interface WidgetSyncPayload {
   weight: string;
 }
 
+export interface NativeRestActionEvent {
+  action: 'add30s' | 'skip';
+  endTimeMs?: number;
+}
+
+export interface NativeWidgetActionEvent {
+  action: string;
+}
+
+export interface PendingNativeActionsResult {
+  widgetAction?: string | null;
+  restSkipped?: boolean;
+  restEndTimeMs?: number;
+}
+
 interface LiftLogNativePluginInterface {
   getHealthStatus(): Promise<HealthStatusResult>;
   connectSamsungHealth(): Promise<ConnectHealthResult>;
@@ -72,11 +88,25 @@ interface LiftLogNativePluginInterface {
     endTimeMs: number;
     soundEnabled: boolean;
     hapticsEnabled: boolean;
+    exerciseName?: string;
   }): Promise<{ ok: boolean }>;
   cancelRestNotification(): Promise<{ ok: boolean }>;
+  exportBackupJson(payload: {
+    filename: string;
+    content: string;
+  }): Promise<{ ok: boolean }>;
+  consumePendingActions(): Promise<PendingNativeActionsResult>;
   addListener(
     eventName: 'stepsUpdated',
     listenerFunc: (data: NativeStepsResult) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'restTimerAction',
+    listenerFunc: (data: NativeRestActionEvent) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'widgetQuickAction',
+    listenerFunc: (data: NativeWidgetActionEvent) => void
   ): Promise<PluginListenerHandle>;
 }
 
@@ -147,8 +177,9 @@ export async function readNativePhoneSteps(
   }
 }
 
-export function subscribeNativeStepUpdates(
-  onUpdate: (res: NativeStepsResult) => void
+function subscribePluginEvent<T>(
+  eventName: 'stepsUpdated' | 'restTimerAction' | 'widgetQuickAction',
+  onEvent: (data: T) => void
 ): () => void {
   if (!isNativeAndroidApp()) {
     return () => {};
@@ -157,9 +188,14 @@ export function subscribeNativeStepUpdates(
   let disposed = false;
   let handle: PluginListenerHandle | null = null;
 
-  void LiftLogNative.addListener('stepsUpdated', (data) => {
+  void (
+    LiftLogNative.addListener as (
+      name: string,
+      cb: (payload: T) => void
+    ) => Promise<PluginListenerHandle>
+  )(eventName, (data) => {
     if (!disposed) {
-      onUpdate(data);
+      onEvent(data);
     }
   })
     .then((listener) => {
@@ -170,7 +206,7 @@ export function subscribeNativeStepUpdates(
       }
     })
     .catch(() => {
-      // Ignore listener registration errors on unsupported runtimes
+      // Ignore listener registration errors on older APK runtimes
     });
 
   return () => {
@@ -181,6 +217,46 @@ export function subscribeNativeStepUpdates(
       void toRemove.remove().catch(() => {});
     }
   };
+}
+
+export function subscribeNativeStepUpdates(
+  onUpdate: (res: NativeStepsResult) => void
+): () => void {
+  return subscribePluginEvent('stepsUpdated', onUpdate);
+}
+
+export function subscribeNativeRestActions(
+  onAction: (ev: NativeRestActionEvent) => void
+): () => void {
+  return subscribePluginEvent('restTimerAction', onAction);
+}
+
+export function subscribeWidgetQuickActions(
+  onAction: (ev: NativeWidgetActionEvent) => void
+): () => void {
+  return subscribePluginEvent('widgetQuickAction', onAction);
+}
+
+export async function consumePendingNativeActions(): Promise<PendingNativeActionsResult | null> {
+  if (!isNativeAndroidApp()) return null;
+  try {
+    return await LiftLogNative.consumePendingActions();
+  } catch {
+    return null;
+  }
+}
+
+export async function exportNativeBackupJson(
+  filename: string,
+  content: string
+): Promise<boolean> {
+  if (!isNativeAndroidApp()) return false;
+  try {
+    const res = await LiftLogNative.exportBackupJson({ filename, content });
+    return Boolean(res?.ok);
+  } catch {
+    return false;
+  }
 }
 
 export async function syncAndroidHomeWidget(payload: WidgetSyncPayload): Promise<void> {
@@ -195,7 +271,8 @@ export async function syncAndroidHomeWidget(payload: WidgetSyncPayload): Promise
 export async function scheduleNativeRestNotification(
   endTimeMs: number,
   soundEnabled: boolean,
-  hapticsEnabled: boolean
+  hapticsEnabled: boolean,
+  exerciseName?: string
 ): Promise<void> {
   if (!isNativeAndroidApp()) return;
   try {
@@ -203,6 +280,7 @@ export async function scheduleNativeRestNotification(
       endTimeMs,
       soundEnabled,
       hapticsEnabled,
+      exerciseName,
     });
   } catch {
     // Ignore notification scheduling failures outside Android

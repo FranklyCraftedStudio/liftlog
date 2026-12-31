@@ -1,9 +1,6 @@
 package com.franklycrafted.liftlog;
 
 import android.Manifest;
-import android.app.AlarmManager;
-import android.app.NotificationManager;
-import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -11,7 +8,9 @@ import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
+import android.net.Uri;
 import android.os.Build;
+import androidx.core.content.FileProvider;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -23,6 +22,9 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
@@ -39,6 +41,13 @@ import java.util.Locale;
             strings = { HealthConnectStepsHelper.PERMISSION_READ_STEPS }
         ),
         @Permission(
+            alias = "healthStepsBg",
+            strings = {
+                HealthConnectStepsHelper.PERMISSION_READ_STEPS,
+                HealthConnectStepsHelper.PERMISSION_READ_HEALTH_BACKGROUND
+            }
+        ),
+        @Permission(
             alias = "notifications",
             strings = { Manifest.permission.POST_NOTIFICATIONS }
         )
@@ -47,18 +56,44 @@ import java.util.Locale;
 public class LiftLogNativePlugin extends Plugin {
 
     public static volatile boolean isAppForeground = false;
-
-    private static final int REST_ALARM_REQUEST_CODE = 4042;
-    private static final long REST_ALARM_WINDOW_MS = 1500L;
+    private static volatile LiftLogNativePlugin activeInstance = null;
+    private static volatile String pendingWidgetAction = null;
 
     private SensorManager sensorManager;
     private SensorEventListener liveStepListener;
     private int lastEmittedSteps = -1;
     private int lastWidgetRefreshSteps = -1;
 
+    public static void deliverWidgetQuickAction(String action) {
+        if (action == null || action.isEmpty()) {
+            return;
+        }
+        LiftLogNativePlugin inst = activeInstance;
+        if (inst != null && isAppForeground) {
+            JSObject payload = new JSObject();
+            payload.put("action", action);
+            inst.notifyListeners("widgetQuickAction", payload);
+        } else {
+            pendingWidgetAction = action;
+        }
+    }
+
+    public static void deliverRestTimerAction(String action, long endTimeMs) {
+        LiftLogNativePlugin inst = activeInstance;
+        if (inst != null) {
+            JSObject payload = new JSObject();
+            payload.put("action", action);
+            if (endTimeMs > 0L) {
+                payload.put("endTimeMs", (double) endTimeMs);
+            }
+            inst.notifyListeners("restTimerAction", payload);
+        }
+    }
+
     @Override
     public void load() {
         super.load();
+        activeInstance = this;
         isAppForeground = true;
         StepTracker.scheduleMidnightRollover(getContext());
         startLiveStepListenerIfPermitted();
@@ -67,10 +102,19 @@ public class LiftLogNativePlugin extends Plugin {
     @Override
     protected void handleOnResume() {
         super.handleOnResume();
+        activeInstance = this;
         isAppForeground = true;
-        clearRestNotification(getContext());
+        RestTimerReceiver.clearCompletedAlertNotification(getContext());
         StepTracker.scheduleMidnightRollover(getContext());
         startLiveStepListenerIfPermitted();
+
+        if (pendingWidgetAction != null) {
+            String act = pendingWidgetAction;
+            pendingWidgetAction = null;
+            JSObject payload = new JSObject();
+            payload.put("action", act);
+            notifyListeners("widgetQuickAction", payload);
+        }
     }
 
     @Override
@@ -83,6 +127,9 @@ public class LiftLogNativePlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         isAppForeground = false;
+        if (activeInstance == this) {
+            activeInstance = null;
+        }
         stopLiveStepListener();
         super.handleOnDestroy();
     }
@@ -93,6 +140,10 @@ public class LiftLogNativePlugin extends Plugin {
         JSObject res = new JSObject();
         res.put("supported", HealthConnectStepsHelper.isSupported(context));
         res.put("healthPermissionGranted", HealthConnectStepsHelper.hasReadStepsPermission(context));
+        res.put(
+            "backgroundPermissionGranted",
+            HealthConnectStepsHelper.hasBackgroundReadPermission(context)
+        );
         res.put("samsungHealthInstalled", HealthConnectStepsHelper.isSamsungHealthInstalled(context));
         res.put("activityPermissionGranted", StepTracker.hasStepPermission(context));
         call.resolve(res);
@@ -111,12 +162,16 @@ public class LiftLogNativePlugin extends Plugin {
             return;
         }
 
-        if (HealthConnectStepsHelper.hasReadStepsPermission(context)) {
+        if (
+            HealthConnectStepsHelper.hasReadStepsPermission(context) &&
+            HealthConnectStepsHelper.hasBackgroundReadPermission(context)
+        ) {
             resolveConnectedHealthSteps(call);
             return;
         }
 
-        requestPermissionForAlias("healthSteps", call, "healthStepsPermsCallback");
+        String permAlias = Build.VERSION.SDK_INT >= 35 ? "healthStepsBg" : "healthSteps";
+        requestPermissionForAlias(permAlias, call, "healthStepsPermsCallback");
     }
 
     @PermissionCallback
@@ -221,9 +276,10 @@ public class LiftLogNativePlugin extends Plugin {
                 return;
             }
 
+            String permAlias = Build.VERSION.SDK_INT >= 35 ? "healthStepsBg" : "healthSteps";
             if (!isToday) {
                 if (promptPermission) {
-                    requestPermissionForAlias("healthSteps", call, "getStepsHealthPermsCallback");
+                    requestPermissionForAlias(permAlias, call, "getStepsHealthPermsCallback");
                 } else {
                     JSObject res = new JSObject();
                     res.put("available", false);
@@ -239,11 +295,10 @@ public class LiftLogNativePlugin extends Plugin {
             }
 
             if (promptPermission) {
-                requestPermissionForAlias("healthSteps", call, "getStepsHealthPermsCallback");
+                requestPermissionForAlias(permAlias, call, "getStepsHealthPermsCallback");
                 return;
             }
 
-            // Silent background/resume check without Health Connect granted: use hardware pedometer fallback
             if (StepTracker.hasStepPermission(context)) {
                 startLiveStepListenerIfPermitted();
                 StepTracker.sampleOnce(context, 2500L, snapshot -> {
@@ -266,7 +321,6 @@ public class LiftLogNativePlugin extends Plugin {
             return;
         }
 
-        // Pre-Android 14 fallback: hardware pedometer for today only
         if (!isToday) {
             JSObject res = new JSObject();
             res.put("available", false);
@@ -323,7 +377,6 @@ public class LiftLogNativePlugin extends Plugin {
             return;
         }
 
-        // Fall back to hardware pedometer if user declined Health Connect
         if (StepTracker.hasStepPermission(context)) {
             startLiveStepListenerIfPermitted();
             StepTracker.sampleOnce(context, 2500L, snapshot -> {
@@ -369,8 +422,6 @@ public class LiftLogNativePlugin extends Plugin {
                 return;
             }
 
-            // Today returned 0 from Health Connect (Samsung Health sync may not be enabled yet):
-            // try hardware pedometer fallback so steps still track if available.
             if (isToday && StepTracker.hasStepPermission(context)) {
                 startLiveStepListenerIfPermitted();
                 StepTracker.sampleOnce(context, 2000L, snapshot -> {
@@ -445,6 +496,7 @@ public class LiftLogNativePlugin extends Plugin {
         long endTimeMs = Math.round(endTimeDouble);
         boolean soundEnabled = call.getBoolean("soundEnabled", true);
         boolean hapticsEnabled = call.getBoolean("hapticsEnabled", true);
+        String exerciseName = call.getString("exerciseName", "");
 
         if (endTimeMs <= System.currentTimeMillis()) {
             JSObject res = new JSObject();
@@ -453,10 +505,20 @@ public class LiftLogNativePlugin extends Plugin {
             return;
         }
 
-        scheduleRestAlarm(getContext(), endTimeMs, soundEnabled, hapticsEnabled);
+        RestTimerReceiver.scheduleAlarmAndOngoingNotification(
+            getContext(),
+            endTimeMs,
+            soundEnabled,
+            hapticsEnabled,
+            exerciseName
+        );
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (getPermissionState("notifications") == PermissionState.PROMPT) {
+            PermissionState state = getPermissionState("notifications");
+            if (
+                state == PermissionState.PROMPT ||
+                state == PermissionState.PROMPT_WITH_RATIONALE
+            ) {
                 requestPermissionForAlias("notifications", call, "notificationsPermsCallback");
                 return;
             }
@@ -469,6 +531,19 @@ public class LiftLogNativePlugin extends Plugin {
 
     @PermissionCallback
     private void notificationsPermsCallback(PluginCall call) {
+        Context context = getContext();
+        SharedPreferences prefs =
+            context.getSharedPreferences(RestTimerReceiver.REST_PREFS, Context.MODE_PRIVATE);
+        long activeEnd = prefs.getLong("activeEndTimeMs", 0L);
+        if (activeEnd > System.currentTimeMillis()) {
+            RestTimerReceiver.scheduleAlarmAndOngoingNotification(
+                context,
+                activeEnd,
+                prefs.getBoolean("soundEnabled", true),
+                prefs.getBoolean("hapticsEnabled", true),
+                prefs.getString("exerciseName", "")
+            );
+        }
         JSObject res = new JSObject();
         res.put("ok", true);
         call.resolve(res);
@@ -476,85 +551,89 @@ public class LiftLogNativePlugin extends Plugin {
 
     @PluginMethod
     public void cancelRestNotification(PluginCall call) {
-        Context context = getContext();
-        cancelRestAlarm(context);
-        clearRestNotification(context);
+        RestTimerReceiver.cancelAll(getContext());
         JSObject res = new JSObject();
         res.put("ok", true);
         call.resolve(res);
     }
 
-    private void scheduleRestAlarm(
-        Context context,
-        long endTimeMs,
-        boolean soundEnabled,
-        boolean hapticsEnabled
-    ) {
-        try {
-            Context appContext = context.getApplicationContext();
-            cancelRestAlarm(appContext);
-            clearRestNotification(appContext);
+    @PluginMethod
+    public void consumePendingActions(PluginCall call) {
+        Context context = getContext();
+        JSObject res = new JSObject();
 
-            AlarmManager alarmManager =
-                (AlarmManager) appContext.getSystemService(Context.ALARM_SERVICE);
-            if (alarmManager == null) {
-                return;
-            }
-
-            Intent intent = new Intent(appContext, RestTimerReceiver.class);
-            intent.setAction(RestTimerReceiver.ACTION_REST_TIMER_DONE);
-            intent.putExtra(RestTimerReceiver.EXTRA_SOUND_ENABLED, soundEnabled);
-            intent.putExtra(RestTimerReceiver.EXTRA_HAPTICS_ENABLED, hapticsEnabled);
-
-            PendingIntent pendingIntent = PendingIntent.getBroadcast(
-                appContext,
-                REST_ALARM_REQUEST_CODE,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
-            );
-
-            alarmManager.setWindow(
-                AlarmManager.RTC_WAKEUP,
-                endTimeMs,
-                REST_ALARM_WINDOW_MS,
-                pendingIntent
-            );
-        } catch (Exception ignored) {
-            // Never crash app lifecycle on alarm errors
+        if (pendingWidgetAction != null) {
+            res.put("widgetAction", pendingWidgetAction);
+            pendingWidgetAction = null;
         }
+
+        SharedPreferences restPrefs =
+            context.getSharedPreferences(RestTimerReceiver.REST_PREFS, Context.MODE_PRIVATE);
+        boolean restSkipped = restPrefs.getBoolean("pendingSkipped", false);
+        long updatedEnd = restPrefs.getLong("pendingUpdatedEndTimeMs", 0L);
+        if (restSkipped || updatedEnd > 0L) {
+            restPrefs.edit()
+                .remove("pendingSkipped")
+                .remove("pendingUpdatedEndTimeMs")
+                .apply();
+            if (restSkipped) {
+                res.put("restSkipped", true);
+            } else if (updatedEnd > 0L) {
+                res.put("restEndTimeMs", (double) updatedEnd);
+            }
+        }
+
+        call.resolve(res);
     }
 
-    private void cancelRestAlarm(Context context) {
-        try {
-            Context appContext = context.getApplicationContext();
-            AlarmManager alarmManager =
-                (AlarmManager) appContext.getSystemService(Context.ALARM_SERVICE);
-            if (alarmManager == null) {
-                return;
-            }
-            Intent intent = new Intent(appContext, RestTimerReceiver.class);
-            intent.setAction(RestTimerReceiver.ACTION_REST_TIMER_DONE);
-            PendingIntent pendingIntent = PendingIntent.getBroadcast(
-                appContext,
-                REST_ALARM_REQUEST_CODE,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
-            );
-            alarmManager.cancel(pendingIntent);
-        } catch (Exception ignored) {
-            // No-op
+    @PluginMethod
+    public void exportBackupJson(PluginCall call) {
+        String rawFilename = call.getString("filename", "liftlog-backup.json");
+        String content = call.getString("content", "");
+        if (content == null || content.isEmpty()) {
+            JSObject res = new JSObject();
+            res.put("ok", false);
+            call.resolve(res);
+            return;
         }
-    }
 
-    private void clearRestNotification(Context context) {
+        String safeName = (rawFilename != null ? rawFilename : "liftlog-backup.json")
+            .replaceAll("[^a-zA-Z0-9._-]", "_");
+        if (!safeName.endsWith(".json")) {
+            safeName = safeName + ".json";
+        }
+
         try {
-            NotificationManager manager =
-                (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (manager != null) {
-                manager.cancel(RestTimerReceiver.NOTIFICATION_ID);
+            Context context = getContext();
+            File outFile = new File(context.getCacheDir(), safeName);
+            try (FileOutputStream fos = new FileOutputStream(outFile, false)) {
+                fos.write(content.getBytes(StandardCharsets.UTF_8));
+                fos.flush();
             }
-        } catch (Exception ignored) {
-            // No-op
+
+            Uri uri = FileProvider.getUriForFile(
+                context,
+                context.getPackageName() + ".fileprovider",
+                outFile
+            );
+
+            Intent shareIntent = new Intent(Intent.ACTION_SEND);
+            shareIntent.setType("application/json");
+            shareIntent.putExtra(Intent.EXTRA_STREAM, uri);
+            shareIntent.putExtra(Intent.EXTRA_SUBJECT, safeName);
+            shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+            Intent chooser = Intent.createChooser(shareIntent, "Save or Share LiftLog Backup");
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(chooser);
+
+            JSObject res = new JSObject();
+            res.put("ok", true);
+            call.resolve(res);
+        } catch (Exception e) {
+            JSObject res = new JSObject();
+            res.put("ok", false);
+            call.resolve(res);
         }
     }
 
@@ -652,7 +731,8 @@ public class LiftLogNativePlugin extends Plugin {
 
         String timeNow = new SimpleDateFormat("h:mm a", Locale.US).format(new Date());
         String date = call.getString("date", StepTracker.getTodayIso());
-        float weightLb = call.getFloat("weightLb", 202.5f);
+        float weightLb = call.getFloat("weightLb", 180f);
+        int roundedProtein = Math.round(call.getFloat("protein", 0f));
 
         prefs.edit()
             .putString("date", date)
@@ -661,7 +741,7 @@ public class LiftLogNativePlugin extends Plugin {
             .putInt("caloriesFood", call.getInt("caloriesFood", 0))
             .putInt("caloriesBurn", call.getInt("caloriesBurn", 0))
             .putInt("workoutBurn", call.getInt("workoutBurn", 0))
-            .putInt("protein", call.getInt("protein", 0))
+            .putInt("protein", roundedProtein)
             .putInt("proteinGoal", call.getInt("proteinGoal", 150))
             .putInt("steps", call.getInt("steps", 0))
             .putFloat("weightLb", weightLb)

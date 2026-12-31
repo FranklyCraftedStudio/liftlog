@@ -1,19 +1,22 @@
-import { DEFAULT_SETTINGS, MOCK_EXERCISES, STORAGE_KEYS } from '../config';
+import { DEFAULT_SETTINGS, MOCK_EXERCISES, STORAGE_KEYS } from '../config.ts';
 import type {
   ActivityBurnEntry,
   AppSettings,
   BarcodeProduct,
+  ExercisePreference,
   NutritionLogEntry,
   OfflineMiscEntry,
   OfflineNutritionEntry,
   OfflineQueueEntry,
+  QueueCardDraft,
   QueueItem,
   SavedMeal,
   SessionLogEntry,
   StepsLogEntry,
   WeeklyStatsData,
   WeightLogEntry,
-} from '../types';
+  WorkoutTemplate,
+} from '../types.ts';
 
 function readJSON<T>(key: string, fallback: T): T {
   try {
@@ -73,7 +76,6 @@ function writeJSON<T>(key: string, value: T): void {
   try {
     localStorage.setItem(key, serialized);
   } catch {
-    // Attempt to free space by pruning synced entries older than 180 days, then retry once
     try {
       pruneOldSyncedEntries();
       localStorage.setItem(key, serialized);
@@ -87,6 +89,8 @@ export function loadSettings(): AppSettings {
   const saved = readJSON<Partial<AppSettings>>(STORAGE_KEYS.settings, {});
   return {
     apiUrl: typeof saved.apiUrl === 'string' ? saved.apiUrl : DEFAULT_SETTINGS.apiUrl,
+    apiSecret:
+      typeof saved.apiSecret === 'string' ? saved.apiSecret : DEFAULT_SETTINGS.apiSecret,
     geminiApiKey:
       typeof saved.geminiApiKey === 'string'
         ? saved.geminiApiKey
@@ -103,6 +107,12 @@ export function loadSettings(): AppSettings {
       typeof saved.proteinTarget === 'number' && saved.proteinTarget >= 20
         ? Math.round(saved.proteinTarget)
         : DEFAULT_SETTINGS.proteinTarget,
+    defaultBodyWeightLb:
+      typeof saved.defaultBodyWeightLb === 'number' &&
+      saved.defaultBodyWeightLb > 60 &&
+      saved.defaultBodyWeightLb < 500
+        ? Math.round(saved.defaultBodyWeightLb * 10) / 10
+        : DEFAULT_SETTINGS.defaultBodyWeightLb,
     defaultRestSeconds:
       typeof saved.defaultRestSeconds === 'number' && saved.defaultRestSeconds >= 15
         ? saved.defaultRestSeconds
@@ -128,6 +138,30 @@ export function loadCachedQueue(): QueueItem[] | null {
 
 export function saveCachedQueue(queue: QueueItem[]): void {
   writeJSON(STORAGE_KEYS.queueCache, queue);
+}
+
+export function loadQueueDrafts(): Record<string, QueueCardDraft> {
+  return readJSON<Record<string, QueueCardDraft>>(STORAGE_KEYS.queueDrafts, {});
+}
+
+export function saveQueueDrafts(drafts: Record<string, QueueCardDraft>): void {
+  writeJSON(STORAGE_KEYS.queueDrafts, drafts);
+}
+
+export function loadExercisePrefs(): Record<string, ExercisePreference> {
+  return readJSON<Record<string, ExercisePreference>>(STORAGE_KEYS.exercisePrefs, {});
+}
+
+export function saveExercisePrefs(prefs: Record<string, ExercisePreference>): void {
+  writeJSON(STORAGE_KEYS.exercisePrefs, prefs);
+}
+
+export function loadWorkoutTemplates(): WorkoutTemplate[] {
+  return readJSON<WorkoutTemplate[]>(STORAGE_KEYS.workoutTemplates, []);
+}
+
+export function saveWorkoutTemplates(templates: WorkoutTemplate[]): void {
+  writeJSON(STORAGE_KEYS.workoutTemplates, templates);
 }
 
 export function loadCachedExercises(): string[] {

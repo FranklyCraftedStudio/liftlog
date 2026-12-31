@@ -123,7 +123,6 @@ export const MovementSheet: React.FC<MovementSheetProps> = ({
       intensity,
       caloriesBurned: Math.max(0, Math.round(customCalories)),
       weightUsed: currentWeightLb,
-      countInBudget: false,
       source: 'manual',
       notes: notes.trim(),
     };
