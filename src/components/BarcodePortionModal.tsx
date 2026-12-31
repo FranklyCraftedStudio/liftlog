@@ -1,9 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
   BookmarkCheck,
+  Camera,
   Check,
   CheckCircle2,
+  Loader2,
   Minus,
   Pencil,
   Plus,
@@ -12,6 +14,7 @@ import {
 } from 'lucide-react';
 import {
   buildCustomBarcodeProduct,
+  extractNutritionLabelFromPhoto,
   parseServingGramsFromLabel,
   round1,
 } from '../services/nutrition';
@@ -41,9 +44,11 @@ interface BarcodePortionModalProps {
   initialProduct: BarcodeProduct | null;
   existingItem?: ScannedMealItem | null;
   isBookmarked?: boolean;
+  geminiApiKey?: string;
   hapticsEnabled: boolean;
   onClose: () => void;
   onDiscard: () => void;
+  onOpenSettings?: () => void;
   onToggleBookmark?: (itemSnapshot: {
     name: string;
     calories: number;
@@ -121,9 +126,11 @@ export const BarcodePortionModal: React.FC<BarcodePortionModalProps> = ({
   initialProduct,
   existingItem,
   isBookmarked = false,
+  geminiApiKey = '',
   hapticsEnabled,
   onClose,
   onDiscard,
+  onOpenSettings,
   onToggleBookmark,
   onSaveCustomBarcode,
   onConfirm,
@@ -152,6 +159,9 @@ export const BarcodePortionModal: React.FC<BarcodePortionModalProps> = ({
   const [customCarbs, setCustomCarbs] = useState<number>(0);
   const [customFat, setCustomFat] = useState<number>(0);
   const [labelEdited, setLabelEdited] = useState<boolean>(false);
+  const [isScanningLabel, setIsScanningLabel] = useState<boolean>(false);
+  const [labelScanError, setLabelScanError] = useState<string | null>(null);
+  const labelPhotoInputRef = useRef<HTMLInputElement | null>(null);
 
   useModalBackHandler(open, onClose);
 
@@ -190,12 +200,13 @@ export const BarcodePortionModal: React.FC<BarcodePortionModalProps> = ({
     setIsEditingLabel(missing);
     setLabelEdited(missing);
 
-    const fullName = initialProduct
-      ? initialProduct.brand &&
-        !initialProduct.name.toLowerCase().startsWith(initialProduct.brand.toLowerCase())
-        ? `${initialProduct.brand} ${initialProduct.name}`
-        : initialProduct.name
-      : '';
+    const fullName =
+      initialProduct && !initialProduct.name.startsWith('Packaged Food (')
+        ? initialProduct.brand &&
+          !initialProduct.name.toLowerCase().startsWith(initialProduct.brand.toLowerCase())
+          ? `${initialProduct.brand} ${initialProduct.name}`
+          : initialProduct.name
+        : '';
 
     const baseGrams =
       initialProduct?.servingGrams && initialProduct.servingGrams > 0
@@ -220,6 +231,7 @@ export const BarcodePortionModal: React.FC<BarcodePortionModalProps> = ({
     setServingsCount(1);
     setGramsCount(baseGrams);
     setAmountDraft('1');
+    setLabelScanError(null);
   }, [open, barcode, initialProduct, existingItem]);
 
   useEffect(() => {
@@ -318,6 +330,37 @@ export const BarcodePortionModal: React.FC<BarcodePortionModalProps> = ({
   const currentVal = scaleUnit === 'servings' ? servingsCount : gramsCount;
   const sliderRatio = Math.min(1, Math.max(0, (currentVal - sliderMin) / Math.max(1, sliderMax - sliderMin)));
   const activeTickIdx = Math.round(sliderRatio * (RULER_TICKS.length - 1));
+
+  const handleLabelPhotoSelected = async (file: File | undefined) => {
+    if (!file) return;
+    setIsScanningLabel(true);
+    setLabelScanError(null);
+    try {
+      const extracted = await extractNutritionLabelFromPhoto(geminiApiKey, file, customName);
+      if (extracted.name && !customName.trim()) {
+        setCustomName(extracted.name);
+      }
+      setCustomServingSize(extracted.servingSizeLabel || '1 serving');
+      if (extracted.servingGrams && extracted.servingGrams > 0) {
+        setCustomGramsPerServing(extracted.servingGrams);
+        if (scaleUnit === 'grams') {
+          setGramsCount(round1(servingsCount * extracted.servingGrams));
+        }
+      }
+      setCustomCal(extracted.calories);
+      setCustomPro(extracted.protein);
+      setCustomCarbs(extracted.carbs);
+      setCustomFat(extracted.fat);
+      setLabelEdited(true);
+      triggerHaptic(18, hapticsEnabled);
+    } catch (err) {
+      setLabelScanError(
+        err instanceof Error ? err.message : 'Could not read Nutrition Facts label.'
+      );
+    } finally {
+      setIsScanningLabel(false);
+    }
+  };
 
   const handleDone = () => {
     triggerHaptic(18, hapticsEnabled);
@@ -427,9 +470,11 @@ export const BarcodePortionModal: React.FC<BarcodePortionModalProps> = ({
               1 serving = {effectiveProduct.servingSizeLabel}
               {effectiveProduct.dataSource === 'usda'
                 ? ' · USDA'
-                : effectiveProduct.isCustom
-                  ? ' · Saved'
-                  : ''}
+                : effectiveProduct.dataSource === 'ai_web'
+                  ? ' · Web AI'
+                  : effectiveProduct.isCustom
+                    ? ' · Saved'
+                    : ''}
             </p>
 
             {/* Macro Summary Pill Row (tap pencil to edit 1-serving label) */}
@@ -488,6 +533,63 @@ export const BarcodePortionModal: React.FC<BarcodePortionModalProps> = ({
                   </button>
                 )}
               </div>
+
+              {geminiApiKey.trim() ? (
+                <>
+                  <input
+                    ref={labelPhotoInputRef}
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    className="hidden"
+                    onChange={(e) => {
+                      void handleLabelPhotoSelected(e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={isScanningLabel}
+                    onClick={() => labelPhotoInputRef.current?.click()}
+                    className="flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 text-xs font-extrabold text-emerald-200 transition active:scale-[0.99] disabled:opacity-55"
+                  >
+                    {isScanningLabel ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <span>Reading Nutrition Facts panel...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Camera className="h-3.5 w-3.5 text-emerald-400" />
+                        <span>Snap Nutrition Facts Label to Auto-Fill</span>
+                      </>
+                    )}
+                  </button>
+                </>
+              ) : (
+                needsInitialCustomEntry &&
+                initialProduct?.usdaRateLimited && (
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-200">
+                    <span>
+                      USDA&apos;s shared DEMO_KEY hit its hourly limit. Add a free USDA or Gemini
+                      key in Settings for automatic US barcode lookup.
+                    </span>
+                    {onOpenSettings && (
+                      <button
+                        type="button"
+                        onClick={onOpenSettings}
+                        className="shrink-0 rounded-lg bg-amber-400 px-2 py-1 text-[10px] font-extrabold text-zinc-950"
+                      >
+                        Settings
+                      </button>
+                    )}
+                  </div>
+                )
+              )}
+
+              {labelScanError && (
+                <p className="text-[11px] font-medium text-amber-300">{labelScanError}</p>
+              )}
 
               <input
                 type="text"

@@ -411,9 +411,10 @@ export interface BarcodeProduct {
     carbs: number;
     fat: number;
   } | null;
-  dataSource?: 'custom' | 'usda' | 'openfoodfacts';
+  dataSource?: 'custom' | 'usda' | 'openfoodfacts' | 'ai_web';
   isCustom?: boolean;
   missingNutrition?: boolean;
+  usdaRateLimited?: boolean;
 }
 
 export interface AiNutritionEstimate {

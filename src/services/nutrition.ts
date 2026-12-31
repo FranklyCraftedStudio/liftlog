@@ -9,7 +9,15 @@ import {
 const GEMINI_MODELS = [
   'gemini-3.5-flash-lite',
   'gemini-3.5-flash',
-  'gemini-helium',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+] as const;
+
+const GEMINI_SEARCH_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-3.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-3.5-flash-lite',
 ] as const;
 
 function toNum(val: unknown): number {
@@ -89,23 +97,36 @@ export function expandBarcodeVariants(rawDigits: string): string[] {
 
   const set = new Set<string>([digits]);
   const expandedUpcA = digits.length === 8 ? expandUpcEToUpcA(digits) : null;
-  const seeds = expandedUpcA ? [digits, expandedUpcA] : [digits];
 
-  for (const seed of seeds) {
-    set.add(seed);
-    const stripped = seed.replace(/^0+/, '');
-    if (stripped.length >= 6) {
-      set.add(stripped);
+  if (expandedUpcA) {
+    // For 8-digit UPC-E, prioritize the true expanded 12-digit UPC-A and its 13/14-digit GTIN forms
+    // rather than bogus zero-padded unexpanded 8-digit strings.
+    set.add(expandedUpcA);
+    set.add(expandedUpcA.padStart(13, '0'));
+    set.add(expandedUpcA.padStart(14, '0'));
+    const strippedUpcA = expandedUpcA.replace(/^0+/, '');
+    if (strippedUpcA.length >= 6) {
+      set.add(strippedUpcA);
     }
-    if (stripped.length > 0 && stripped.length <= 12) {
-      set.add(stripped.padStart(12, '0'));
+    const strippedUpcE = digits.replace(/^0+/, '');
+    if (strippedUpcE.length >= 6) {
+      set.add(strippedUpcE);
     }
-    if (stripped.length > 0 && stripped.length <= 13) {
-      set.add(stripped.padStart(13, '0'));
-    }
-    if (stripped.length > 0 && stripped.length <= 14) {
-      set.add(stripped.padStart(14, '0'));
-    }
+    return Array.from(set);
+  }
+
+  const stripped = digits.replace(/^0+/, '');
+  if (stripped.length > 0 && stripped.length <= 12) {
+    set.add(stripped.padStart(12, '0'));
+  }
+  if (stripped.length > 0 && stripped.length <= 13) {
+    set.add(stripped.padStart(13, '0'));
+  }
+  if (stripped.length > 0 && stripped.length <= 14) {
+    set.add(stripped.padStart(14, '0'));
+  }
+  if (stripped.length >= 6) {
+    set.add(stripped);
   }
 
   return Array.from(set);
@@ -279,6 +300,7 @@ function snapUsdaServingMacro(rawMacro: number, per100Val: number, factor: numbe
 interface UsdaSearchFoodNutrient {
   nutrientId?: number;
   nutrientNumber?: string;
+  nutrientName?: string;
   unitName?: string;
   value?: number;
 }
@@ -296,33 +318,60 @@ interface UsdaSearchFoodItem {
   foodNutrients?: UsdaSearchFoodNutrient[];
 }
 
+function countUsdaMacroFields(nutrients: UsdaSearchFoodNutrient[] | undefined): number {
+  if (!Array.isArray(nutrients) || nutrients.length === 0) return 0;
+  let hasEnergy = 0;
+  let hasProt = 0;
+  let hasCarbs = 0;
+  let hasFat = 0;
+  for (const n of nutrients) {
+    if (!hasFiniteNonNeg(n.value)) continue;
+    const id = Number(n.nutrientId);
+    const num = String(n.nutrientNumber || '');
+    if (id === 1008 || num === '208' || id === 2047 || id === 2048 || id === 1062 || num === '268') {
+      hasEnergy = 1;
+    } else if (id === 1003 || num === '203') {
+      hasProt = 1;
+    } else if (id === 1005 || num === '205') {
+      hasCarbs = 1;
+    } else if (id === 1004 || num === '204') {
+      hasFat = 1;
+    }
+  }
+  return hasEnergy * 2 + hasProt + hasCarbs + hasFat;
+}
+
 async function lookupUsdaBarcode(
   barcode: string,
   usdaApiKey: string,
   signal: AbortSignal
-): Promise<BarcodeProduct | null> {
+): Promise<{ product: BarcodeProduct | null; rateLimited: boolean }> {
   const variants = expandBarcodeVariants(barcode);
   const targetKeys = normalizeGtinSet(barcode);
   const apiKey = usdaApiKey.trim() || 'DEMO_KEY';
 
-  const query = encodeURIComponent(variants.join(' '));
-  const url = `https://api.nal.usda.gov/fdc/v1/foods/search?query=${query}&dataType=Branded&pageSize=12&api_key=${encodeURIComponent(
-    apiKey
-  )}`;
+  const url = `https://api.nal.usda.gov/fdc/v1/foods/search?api_key=${encodeURIComponent(apiKey)}`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      query: variants.join(' '),
+      dataType: ['Branded'],
+      pageSize: 25,
+    }),
+    signal,
+  });
 
-  const res = await fetch(url, { signal });
-  if (res.status === 404) return null;
-  if (res.status === 429 || res.status === 403) {
-    // Rate-limited or invalid key: return null so lookupBarcode seamlessly falls back to Open Food Facts
-    return null;
+  if (res.status === 429) {
+    return { product: null, rateLimited: true };
   }
-  if (!res.ok) {
-    return null;
+  if (res.status === 404 || res.status === 403 || !res.ok) {
+    return { product: null, rateLimited: false };
   }
 
   const data = (await res.json()) as { foods?: UsdaSearchFoodItem[] };
   if (!Array.isArray(data.foods) || data.foods.length === 0) {
-    return null;
+    return { product: null, rateLimited: false };
   }
 
   // Strictly match on normalized GTIN/UPC so text search never returns an unrelated product
@@ -334,14 +383,17 @@ async function lookupUsdaBarcode(
   });
 
   if (exactMatches.length === 0) {
-    return null;
+    return { product: null, rateLimited: false };
   }
 
-  // Pick the newest published formulation that includes macronutrients
+  // Pick the submission with the most complete macros (Energy + P/C/F), then newest publishedDate
   exactMatches.sort((a, b) => {
-    const aHas = Array.isArray(a.foodNutrients) && a.foodNutrients.length > 0 ? 1 : 0;
-    const bHas = Array.isArray(b.foodNutrients) && b.foodNutrients.length > 0 ? 1 : 0;
-    if (bHas !== aHas) return bHas - aHas;
+    const aScore = countUsdaMacroFields(a.foodNutrients);
+    const bScore = countUsdaMacroFields(b.foodNutrients);
+    if (bScore !== aScore) return bScore - aScore;
+    const aServ = toNum(a.servingSize) > 0 ? 1 : 0;
+    const bServ = toNum(b.servingSize) > 0 ? 1 : 0;
+    if (bServ !== aServ) return bServ - aServ;
     return String(b.publishedDate || '').localeCompare(String(a.publishedDate || ''));
   });
 
@@ -356,12 +408,14 @@ async function lookupUsdaBarcode(
   let hasAnyMacro = false;
 
   for (const n of nutrients) {
+    if (!hasFiniteNonNeg(n.value)) continue;
     const id = Number(n.nutrientId);
     const num = String(n.nutrientNumber || '');
+    const nName = String(n.nutrientName || '').toLowerCase();
     const unit = String(n.unitName || '').toUpperCase();
     const val = toNum(n.value);
 
-    if (id === 1008 || num === '208' || id === 2047 || id === 2048) {
+    if (id === 1008 || num === '208' || id === 2047 || id === 2048 || nName === 'energy') {
       hasAnyMacro = true;
       if (unit === 'KJ') {
         kj100 = val;
@@ -371,19 +425,22 @@ async function lookupUsdaBarcode(
     } else if (id === 1062 || num === '268') {
       hasAnyMacro = true;
       kj100 = val;
-    } else if (id === 1003 || num === '203') {
+    } else if (id === 1003 || num === '203' || nName === 'protein') {
       hasAnyMacro = true;
       prot100 = val;
-    } else if (id === 1005 || num === '205') {
+    } else if (id === 1005 || num === '205' || nName.startsWith('carbohydrate')) {
       hasAnyMacro = true;
       carbs100 = val;
-    } else if (id === 1004 || num === '204') {
+    } else if (id === 1004 || num === '204' || nName.startsWith('total lipid')) {
       hasAnyMacro = true;
       fat100 = val;
     }
   }
 
-  const resolvedKcal100 = kcal100 !== null ? kcal100 : kj100 !== null ? kj100 / 4.184 : 0;
+  let resolvedKcal100 = kcal100 !== null ? kcal100 : kj100 !== null ? kj100 / 4.184 : 0;
+  if (kcal100 === null && kj100 === null && (prot100 > 0 || carbs100 > 0 || fat100 > 0)) {
+    resolvedKcal100 = prot100 * 4 + carbs100 * 4 + fat100 * 9;
+  }
 
   const rawServingSize = toNum(best.servingSize);
   const servingUnit = String(best.servingSizeUnit || '').trim();
@@ -416,8 +473,6 @@ async function lookupUsdaBarcode(
       carbs: snapUsdaServingMacro(carbs100 * factor, carbs100, factor),
       fat: snapUsdaServingMacro(fat100 * factor, fat100, factor),
     };
-    // Keep per100g strictly consistent with the FDA serving values so swapping
-    // between 1 serving (e.g. 60g) and 60 grams produces identical numbers
     per100g = {
       calories: round1((perServing.calories / servingGrams) * 100),
       protein: round1((perServing.protein / servingGrams) * 100),
@@ -440,16 +495,91 @@ async function lookupUsdaBarcode(
   );
 
   return {
-    barcode,
-    name,
-    brand,
-    servingSizeLabel,
-    servingGrams,
-    per100g,
-    perServing,
-    dataSource: 'usda',
-    missingNutrition: !hasAnyMacro,
+    product: {
+      barcode,
+      name,
+      brand,
+      servingSizeLabel,
+      servingGrams,
+      per100g,
+      perServing,
+      dataSource: 'usda',
+      missingNutrition: !hasAnyMacro,
+    },
+    rateLimited: false,
   };
+}
+
+function readOffEnergyKcal(
+  nutr: Record<string, unknown>,
+  suffix: '_serving' | '_100g',
+  allowBareFallback: boolean
+): { has: boolean; kcal: number } {
+  const kcalKey = `energy-kcal${suffix}`;
+  const kjKey = `energy-kj${suffix}`;
+  const genericKey = `energy${suffix}`;
+  const energyUnit = String(nutr['energy_unit'] || '').trim().toLowerCase();
+  const energyKcalUnit = String(nutr['energy-kcal_unit'] || '').trim().toLowerCase();
+
+  if (hasFiniteNonNeg(nutr[kcalKey])) {
+    const raw = toNum(nutr[kcalKey]);
+    return { has: true, kcal: energyKcalUnit === 'kj' ? raw / 4.184 : raw };
+  }
+  if (hasFiniteNonNeg(nutr[kjKey])) {
+    return { has: true, kcal: toNum(nutr[kjKey]) / 4.184 };
+  }
+  if (hasFiniteNonNeg(nutr[genericKey])) {
+    const raw = toNum(nutr[genericKey]);
+    return { has: true, kcal: energyUnit === 'kcal' ? raw : raw / 4.184 };
+  }
+
+  if (allowBareFallback) {
+    if (hasFiniteNonNeg(nutr['energy-kcal_value'])) {
+      const raw = toNum(nutr['energy-kcal_value']);
+      return { has: true, kcal: energyKcalUnit === 'kj' ? raw / 4.184 : raw };
+    }
+    if (hasFiniteNonNeg(nutr['energy-kcal'])) {
+      return { has: true, kcal: toNum(nutr['energy-kcal']) };
+    }
+    if (hasFiniteNonNeg(nutr['energy-kj_value'])) {
+      return { has: true, kcal: toNum(nutr['energy-kj_value']) / 4.184 };
+    }
+    if (hasFiniteNonNeg(nutr['energy-kj'])) {
+      return { has: true, kcal: toNum(nutr['energy-kj']) / 4.184 };
+    }
+    if (hasFiniteNonNeg(nutr['energy_value'])) {
+      const raw = toNum(nutr['energy_value']);
+      return { has: true, kcal: energyUnit === 'kcal' ? raw : raw / 4.184 };
+    }
+    if (hasFiniteNonNeg(nutr['energy'])) {
+      const raw = toNum(nutr['energy']);
+      return { has: true, kcal: energyUnit === 'kcal' ? raw : raw / 4.184 };
+    }
+  }
+
+  return { has: false, kcal: 0 };
+}
+
+function readOffMacroGrams(
+  nutr: Record<string, unknown>,
+  baseName: 'proteins' | 'carbohydrates' | 'fat',
+  suffix: '_serving' | '_100g',
+  allowBareFallback: boolean
+): { has: boolean; grams: number } {
+  const suffixedKey = `${baseName}${suffix}`;
+  if (hasFiniteNonNeg(nutr[suffixedKey])) {
+    return { has: true, grams: toNum(nutr[suffixedKey]) };
+  }
+  if (allowBareFallback) {
+    const valKey = `${baseName}_value`;
+    if (hasFiniteNonNeg(nutr[valKey])) {
+      return { has: true, grams: toNum(nutr[valKey]) };
+    }
+    if (hasFiniteNonNeg(nutr[baseName])) {
+      return { has: true, grams: toNum(nutr[baseName]) };
+    }
+  }
+  return { has: false, grams: 0 };
 }
 
 async function lookupOpenFoodFactsBarcode(
@@ -457,23 +587,24 @@ async function lookupOpenFoodFactsBarcode(
   signal: AbortSignal
 ): Promise<BarcodeProduct | null> {
   const variants = expandBarcodeVariants(barcode);
-  // Try the exact scanned digits first, then 12-digit UPC-A / 13-digit EAN-13 fallbacks
-  const orderedCandidates = [
-    barcode,
-    ...variants.filter((v) => v !== barcode && (v.length === 12 || v.length === 13)),
-  ].slice(0, 3);
+  const orderedCandidates = Array.from(
+    new Set([
+      barcode,
+      ...variants.filter((v) => v.length === 12 || v.length === 13 || v.length === 8),
+      ...variants,
+    ])
+  ).slice(0, 5);
+
+  let bestStub: BarcodeProduct | null = null;
 
   for (const candidate of orderedCandidates) {
-    const url = `https://us.openfoodfacts.org/api/v2/product/${encodeURIComponent(
+    const url = `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(
       candidate
-    )}.json?fields=product_name,product_name_en,brands,nutrition_data_per,serving_size,serving_quantity,nutriments`;
+    )}.json?fields=product_name,product_name_en,generic_name,generic_name_en,brands,nutrition_data_per,serving_size,serving_quantity,product_quantity,product_quantity_unit,nutriments`;
 
     const res = await fetch(url, { signal });
-    if (res.status === 404) {
+    if (res.status === 404 || !res.ok) {
       continue;
-    }
-    if (!res.ok) {
-      throw new Error(`Food database returned HTTP ${res.status}.`);
     }
 
     const data = (await res.json()) as {
@@ -481,10 +612,14 @@ async function lookupOpenFoodFactsBarcode(
       product?: {
         product_name?: string;
         product_name_en?: string;
+        generic_name?: string;
+        generic_name_en?: string;
         brands?: string;
         nutrition_data_per?: string;
         serving_size?: string;
         serving_quantity?: number | string;
+        product_quantity?: number | string;
+        product_quantity_unit?: string;
         nutriments?: Record<string, unknown>;
       };
     };
@@ -497,83 +632,49 @@ async function lookupOpenFoodFactsBarcode(
     const nutr = p.nutriments ?? {};
     const dataPerServing = String(p.nutrition_data_per || '').toLowerCase() === 'serving';
 
-    const hasAnyNutrientField =
-      hasFiniteNonNeg(nutr['energy-kcal_100g']) ||
-      hasFiniteNonNeg(nutr['energy-kj_100g']) ||
-      hasFiniteNonNeg(nutr['energy-kcal_serving']) ||
-      hasFiniteNonNeg(nutr['energy-kj_serving']) ||
-      hasFiniteNonNeg(nutr['energy-kcal']) ||
-      hasFiniteNonNeg(nutr['proteins_100g']) ||
-      hasFiniteNonNeg(nutr['proteins_serving']) ||
-      hasFiniteNonNeg(nutr['carbohydrates_100g']) ||
-      hasFiniteNonNeg(nutr['carbohydrates_serving']) ||
-      hasFiniteNonNeg(nutr['fat_100g']) ||
-      hasFiniteNonNeg(nutr['fat_serving']);
-
     const parsedServingQty = toNum(p.serving_quantity);
     const labelServingGrams = p.serving_size ? parseServingGramsFromLabel(p.serving_size) : null;
+    const parsedProdQty = toNum(p.product_quantity);
     let servingGrams: number | null =
-      parsedServingQty > 0 ? round1(parsedServingQty) : labelServingGrams;
+      parsedServingQty > 0
+        ? round1(parsedServingQty)
+        : labelServingGrams !== null
+          ? labelServingGrams
+          : dataPerServing && parsedProdQty > 0 && parsedProdQty <= 1000
+            ? round1(parsedProdQty)
+            : null;
 
-    const hasKcal100 =
-      hasFiniteNonNeg(nutr['energy-kcal_100g']) ||
-      hasFiniteNonNeg(nutr['energy-kj_100g']) ||
-      (!dataPerServing && hasFiniteNonNeg(nutr['energy-kcal']));
+    const e100 = readOffEnergyKcal(nutr, '_100g', !dataPerServing);
+    const p100 = readOffMacroGrams(nutr, 'proteins', '_100g', !dataPerServing);
+    const c100 = readOffMacroGrams(nutr, 'carbohydrates', '_100g', !dataPerServing);
+    const f100 = readOffMacroGrams(nutr, 'fat', '_100g', !dataPerServing);
 
-    const rawKcal100 = hasFiniteNonNeg(nutr['energy-kcal_100g'])
-      ? toNum(nutr['energy-kcal_100g'])
-      : hasFiniteNonNeg(nutr['energy-kj_100g'])
-        ? toNum(nutr['energy-kj_100g']) / 4.184
-        : !dataPerServing && hasFiniteNonNeg(nutr['energy-kcal'])
-          ? toNum(nutr['energy-kcal'])
-          : 0;
+    const hasAny100 = e100.has || p100.has || c100.has || f100.has;
 
-    const hasKcalServing =
-      hasFiniteNonNeg(nutr['energy-kcal_serving']) ||
-      hasFiniteNonNeg(nutr['energy-kj_serving']) ||
-      (dataPerServing && hasFiniteNonNeg(nutr['energy-kcal']));
+    const allowServBare = dataPerServing || !hasAny100;
+    const eServ = readOffEnergyKcal(nutr, '_serving', allowServBare);
+    const pServ = readOffMacroGrams(nutr, 'proteins', '_serving', allowServBare);
+    const cServ = readOffMacroGrams(nutr, 'carbohydrates', '_serving', allowServBare);
+    const fServ = readOffMacroGrams(nutr, 'fat', '_serving', allowServBare);
 
-    const rawKcalServing = hasFiniteNonNeg(nutr['energy-kcal_serving'])
-      ? toNum(nutr['energy-kcal_serving'])
-      : hasFiniteNonNeg(nutr['energy-kj_serving'])
-        ? toNum(nutr['energy-kj_serving']) / 4.184
-        : dataPerServing && hasFiniteNonNeg(nutr['energy-kcal'])
-          ? toNum(nutr['energy-kcal'])
-          : 0;
-
-    const hasProt100 = hasFiniteNonNeg(nutr['proteins_100g']);
-    const hasCarbs100 = hasFiniteNonNeg(nutr['carbohydrates_100g']);
-    const hasFat100 = hasFiniteNonNeg(nutr['fat_100g']);
-
-    const hasProtServ = hasFiniteNonNeg(nutr['proteins_serving']);
-    const hasCarbsServ = hasFiniteNonNeg(nutr['carbohydrates_serving']);
-    const hasFatServ = hasFiniteNonNeg(nutr['fat_serving']);
+    const hasAnyServ = eServ.has || pServ.has || cServ.has || fServ.has;
+    const hasAnyNutrientField = hasAny100 || hasAnyServ;
 
     const factor = servingGrams && servingGrams > 0 ? servingGrams / 100 : null;
 
-    // Resolve per-serving first using explicit *_serving values and backfilling any missing field from *_100g
     let perServing: BarcodeProduct['perServing'] = null;
-    if (hasKcalServing || hasProtServ || hasCarbsServ || hasFatServ || factor !== null) {
-      const servCal = hasKcalServing
-        ? Math.round(rawKcalServing)
-        : factor !== null
-          ? Math.round(rawKcal100 * factor)
+    if (hasAnyServ || factor !== null) {
+      const servProt = pServ.has ? round1(pServ.grams) : factor !== null ? round1(p100.grams * factor) : 0;
+      const servCarbs = cServ.has ? round1(cServ.grams) : factor !== null ? round1(c100.grams * factor) : 0;
+      const servFat = fServ.has ? round1(fServ.grams) : factor !== null ? round1(f100.grams * factor) : 0;
+      let servCal = eServ.has
+        ? Math.round(eServ.kcal)
+        : factor !== null && e100.has
+          ? Math.round(e100.kcal * factor)
           : 0;
-      const servProt = hasProtServ
-        ? round1(toNum(nutr['proteins_serving']))
-        : factor !== null
-          ? round1(toNum(nutr['proteins_100g']) * factor)
-          : 0;
-      const servCarbs = hasCarbsServ
-        ? round1(toNum(nutr['carbohydrates_serving']))
-        : factor !== null
-          ? round1(toNum(nutr['carbohydrates_100g']) * factor)
-          : 0;
-      const servFat = hasFatServ
-        ? round1(toNum(nutr['fat_serving']))
-        : factor !== null
-          ? round1(toNum(nutr['fat_100g']) * factor)
-          : 0;
+      if (!eServ.has && !(factor !== null && e100.has) && (servProt > 0 || servCarbs > 0 || servFat > 0)) {
+        servCal = Math.round(servProt * 4 + servCarbs * 4 + servFat * 9);
+      }
 
       perServing = {
         calories: servCal,
@@ -583,32 +684,25 @@ async function lookupOpenFoodFactsBarcode(
       };
     }
 
-    // Resolve per-100g, backfilling from perServing if only serving macros were entered
+    const per100Prot = p100.has ? round1(p100.grams) : perServing && factor ? round1(perServing.protein / factor) : 0;
+    const per100Carbs = c100.has ? round1(c100.grams) : perServing && factor ? round1(perServing.carbs / factor) : 0;
+    const per100Fat = f100.has ? round1(f100.grams) : perServing && factor ? round1(perServing.fat / factor) : 0;
+    const per100Cal = e100.has
+      ? round1(e100.kcal)
+      : perServing && factor
+        ? round1(perServing.calories / factor)
+        : per100Prot > 0 || per100Carbs > 0 || per100Fat > 0
+          ? round1(per100Prot * 4 + per100Carbs * 4 + per100Fat * 9)
+          : 0;
+
     let per100g = {
-      calories: hasKcal100
-        ? round1(rawKcal100)
-        : perServing && factor
-          ? round1(perServing.calories / factor)
-          : 0,
-      protein: hasProt100
-        ? round1(toNum(nutr['proteins_100g']))
-        : perServing && factor
-          ? round1(perServing.protein / factor)
-          : 0,
-      carbs: hasCarbs100
-        ? round1(toNum(nutr['carbohydrates_100g']))
-        : perServing && factor
-          ? round1(perServing.carbs / factor)
-          : 0,
-      fat: hasFat100
-        ? round1(toNum(nutr['fat_100g']))
-        : perServing && factor
-          ? round1(perServing.fat / factor)
-          : 0,
+      calories: per100Cal,
+      protein: per100Prot,
+      carbs: per100Carbs,
+      fat: per100Fat,
     };
 
     if (perServing && servingGrams && servingGrams > 0) {
-      // Align per100g to perServing so switching Servings <-> Grams at 1 serving matches 1:1
       per100g = {
         calories: round1((perServing.calories / servingGrams) * 100),
         protein: round1((perServing.protein / servingGrams) * 100),
@@ -635,17 +729,21 @@ async function lookupOpenFoodFactsBarcode(
       perServing.carbs === 0 &&
       perServing.fat === 0;
 
-    const missingNutrition =
-      !hasAnyNutrientField ||
-      (allZero && !hasKcal100 && !hasKcalServing);
+    const missingNutrition = !hasAnyNutrientField || (allZero && !e100.has && !eServ.has);
 
-    const name =
-      (p.product_name_en || p.product_name || '').trim() || `Packaged Food (${barcode})`;
+    const rawName = (
+      p.product_name_en ||
+      p.product_name ||
+      p.generic_name_en ||
+      p.generic_name ||
+      ''
+    ).trim();
+    const name = rawName || `Packaged Food (${barcode})`;
     const brand = (p.brands || '').trim() || undefined;
     const servingSizeLabel =
-      (p.serving_size || '').trim() || (servingGrams ? `${servingGrams} g` : '100 g');
+      (p.serving_size || '').trim() || (servingGrams ? `${servingGrams} g` : '1 serving');
 
-    return {
+    const built: BarcodeProduct = {
       barcode,
       name,
       brand,
@@ -656,6 +754,151 @@ async function lookupOpenFoodFactsBarcode(
       dataSource: 'openfoodfacts',
       missingNutrition,
     };
+
+    if (!missingNutrition) {
+      return built;
+    }
+    if (!bestStub || (rawName && bestStub.name.startsWith('Packaged Food ('))) {
+      bestStub = built;
+    }
+  }
+
+  return bestStub;
+}
+
+function extractFirstJsonObject(raw: string): Record<string, unknown> | null {
+  const cleaned = raw.replace(/```(?:json)?/gi, '').replace(/```/g, '').trim();
+  const start = cleaned.indexOf('{');
+  const end = cleaned.lastIndexOf('}');
+  if (start === -1 || end <= start) return null;
+  try {
+    const parsed = JSON.parse(cleaned.slice(start, end + 1)) as unknown;
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function lookupBarcodeWithGeminiSearch(
+  barcode: string,
+  apiKey: string,
+  partialHint: BarcodeProduct | null
+): Promise<BarcodeProduct | null> {
+  const key = apiKey.trim();
+  if (!key) return null;
+
+  const variants = expandBarcodeVariants(barcode)
+    .filter((v) => v.length === 12 || v.length === 13 || v.length === 8)
+    .slice(0, 3);
+  const hintText =
+    partialHint && !partialHint.name.startsWith('Packaged Food (')
+      ? `\nKnown product/brand hint for this barcode: "${
+          partialHint.brand ? `${partialHint.brand} ` : ''
+        }${partialHint.name}".`
+      : '';
+
+  const prompt = `Look up retail food barcode UPC/EAN "${barcode}" (variants: ${variants.join(
+    ', '
+  )}) using Google Search and extract its official Nutrition Facts per 1 serving.${hintText}
+
+Rules:
+- Set "found": true ONLY if search results clearly identify this barcode (or exact hinted product) and its nutrition facts. Never invent an unrelated product.
+- Return per-1-serving values matching the package Nutrition Facts panel.
+- Include the gram or mL weight in servingSizeLabel when available (e.g. "1 cup (240mL)" or "1 bar (60g)") and numeric servingGrams (e.g. 240 or 60, or null if unknown).
+- Respond with ONLY a single raw JSON object (no markdown, no explanation):
+{"found":true,"name":"Product Name","brand":"Brand Name","servingSizeLabel":"1 serving (50g)","servingGrams":50,"calories":180,"protein":15,"carbs":18,"fat":5}`;
+
+  for (let i = 0; i < GEMINI_SEARCH_MODELS.length; i++) {
+    const modelName = GEMINI_SEARCH_MODELS[i];
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 14000);
+    try {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(
+        key
+      )}`;
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          tools: [{ google_search: {} }],
+          generationConfig: {
+            temperature: 0.1,
+          },
+        }),
+        signal: controller.signal,
+      });
+
+      if (!res.ok) continue;
+
+      const data = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const parts = data.candidates?.[0]?.content?.parts ?? [];
+      const combinedText = parts
+        .map((pt) => pt.text || '')
+        .filter(Boolean)
+        .join('\n');
+      if (!combinedText) continue;
+
+      const parsed = extractFirstJsonObject(combinedText);
+      if (!parsed) continue;
+      if (parsed.found !== true) {
+        return null;
+      }
+
+      const prodName = String(parsed.name || '').trim();
+      if (!prodName) return null;
+
+      const brand = String(parsed.brand || '').trim() || partialHint?.brand;
+      const rawServingLabel = String(parsed.servingSizeLabel || '').trim() || '1 serving';
+      const parsedGramsFromNum = toNum(parsed.servingGrams);
+      const parsedGramsFromLabel = parseServingGramsFromLabel(rawServingLabel);
+      const servingGrams =
+        parsedGramsFromNum > 0
+          ? round1(parsedGramsFromNum)
+          : parsedGramsFromLabel !== null
+            ? parsedGramsFromLabel
+            : null;
+
+      const finalServingLabel =
+        servingGrams && !/\b\d+(?:\.\d+)?\s*(?:g|ml)\b/i.test(rawServingLabel)
+          ? `${rawServingLabel} (${servingGrams}g)`
+          : rawServingLabel;
+
+      const perServing = {
+        calories: Math.max(0, Math.round(toNum(parsed.calories))),
+        protein: round1(toNum(parsed.protein)),
+        carbs: round1(toNum(parsed.carbs)),
+        fat: round1(toNum(parsed.fat)),
+      };
+
+      const per100g =
+        servingGrams && servingGrams > 0
+          ? {
+              calories: round1((perServing.calories / servingGrams) * 100),
+              protein: round1((perServing.protein / servingGrams) * 100),
+              carbs: round1((perServing.carbs / servingGrams) * 100),
+              fat: round1((perServing.fat / servingGrams) * 100),
+            }
+          : { ...perServing };
+
+      return {
+        barcode,
+        name: prodName,
+        brand,
+        servingSizeLabel: finalServingLabel,
+        servingGrams: servingGrams ?? 100,
+        per100g,
+        perServing,
+        dataSource: 'ai_web',
+        missingNutrition: false,
+      };
+    } catch {
+      // Try next search-capable Gemini model
+    } finally {
+      window.clearTimeout(timeout);
+    }
   }
 
   return null;
@@ -663,10 +906,10 @@ async function lookupOpenFoodFactsBarcode(
 
 /**
  * Look up a food barcode (UPC / EAN):
- * 1. User-saved custom barcodes (instant, offline, matches across UPC-A / EAN-13 variants)
- * 2. Local API lookup cache (instant, offline, saves USDA rate limits on repeat foods)
- * 3. USDA FoodData Central Branded Foods (authoritative US Nutrition Facts labels & Total Carbs)
- * 4. US Open Food Facts v2 fallback (with serving-size gram parser & per-field backfills)
+ * 1. User-saved custom barcodes (instant, offline, matches across UPC-A / EAN-13 / UPC-E variants)
+ * 2. Local API lookup cache (instant, offline, saves USDA & AI quota on repeat foods)
+ * 3. Parallel USDA FoodData Central Branded Foods + World Open Food Facts v2 lookup
+ * 4. Grounded Gemini Google Search fallback (when geminiApiKey is configured) for US store brands & new items
  */
 export async function lookupBarcode(rawBarcode: string): Promise<BarcodeProduct | null> {
   const barcode = rawBarcode.replace(/\D/g, '');
@@ -684,7 +927,7 @@ export async function lookupBarcode(rawBarcode: string): Promise<BarcodeProduct 
     }
   }
 
-  // 2. Check cached USDA / Open Food Facts lookups
+  // 2. Check cached USDA / Open Food Facts / Web AI lookups
   const apiCache = loadBarcodeApiCache();
   for (const v of variants) {
     if (apiCache[v] && !apiCache[v].missingNutrition) {
@@ -692,39 +935,77 @@ export async function lookupBarcode(rawBarcode: string): Promise<BarcodeProduct 
     }
   }
 
-  const usdaApiKey = loadSettings().usdaApiKey ?? '';
-  const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 12000);
+  const settings = loadSettings();
+  const usdaApiKey = settings.usdaApiKey ?? '';
+  const geminiApiKey = settings.geminiApiKey ?? '';
+
+  // 3. Query USDA Branded Foods and Open Food Facts in parallel with independent timeouts
+  const usdaController = new AbortController();
+  const offController = new AbortController();
+  const usdaTimer = window.setTimeout(() => usdaController.abort(), 7500);
+  const offTimer = window.setTimeout(() => offController.abort(), 8500);
+
+  let usdaMatch: BarcodeProduct | null = null;
+  let usdaRateLimited = false;
+  let offMatch: BarcodeProduct | null = null;
 
   try {
-    // 3. Primary US lookup: USDA FoodData Central Branded Foods
-    let usdaPartial: BarcodeProduct | null = null;
-    try {
-      const usdaMatch = await lookupUsdaBarcode(barcode, usdaApiKey, controller.signal);
-      if (usdaMatch && !usdaMatch.missingNutrition) {
-        saveBarcodeApiCacheEntry(usdaMatch);
-        return usdaMatch;
-      }
-      if (usdaMatch) {
-        usdaPartial = usdaMatch;
-      }
-    } catch {
-      // Fall through to Open Food Facts if USDA is unreachable or timed out
-    }
+    const [usdaRes, offRes] = await Promise.allSettled([
+      lookupUsdaBarcode(barcode, usdaApiKey, usdaController.signal),
+      lookupOpenFoodFactsBarcode(barcode, offController.signal),
+    ]);
 
-    // 4. Secondary fallback: US Open Food Facts
-    const offMatch = await lookupOpenFoodFactsBarcode(barcode, controller.signal);
-    if (offMatch) {
-      if (!offMatch.missingNutrition) {
-        saveBarcodeApiCacheEntry(offMatch);
-      }
-      return offMatch;
+    if (usdaRes.status === 'fulfilled') {
+      usdaMatch = usdaRes.value.product;
+      usdaRateLimited = usdaRes.value.rateLimited;
     }
-
-    return usdaPartial;
+    if (offRes.status === 'fulfilled') {
+      offMatch = offRes.value;
+    }
   } finally {
-    window.clearTimeout(timeout);
+    window.clearTimeout(usdaTimer);
+    window.clearTimeout(offTimer);
   }
+
+  if (usdaMatch && !usdaMatch.missingNutrition) {
+    saveBarcodeApiCacheEntry(usdaMatch);
+    return usdaMatch;
+  }
+
+  if (offMatch && !offMatch.missingNutrition) {
+    saveBarcodeApiCacheEntry(offMatch);
+    return offMatch;
+  }
+
+  const partialStub = usdaMatch ?? offMatch;
+
+  // 4. Automatic grounded Google Search fallback via Gemini when USDA/OFF missed or returned an empty stub
+  if (geminiApiKey.trim()) {
+    const aiMatch = await lookupBarcodeWithGeminiSearch(barcode, geminiApiKey, partialStub);
+    if (aiMatch && !aiMatch.missingNutrition) {
+      saveBarcodeApiCacheEntry(aiMatch);
+      return aiMatch;
+    }
+  }
+
+  if (partialStub) {
+    return usdaRateLimited ? { ...partialStub, usdaRateLimited: true } : partialStub;
+  }
+
+  if (usdaRateLimited) {
+    return {
+      barcode,
+      name: '',
+      servingSizeLabel: '1 serving (100g)',
+      servingGrams: 100,
+      per100g: { calories: 0, protein: 0, carbs: 0, fat: 0 },
+      perServing: { calories: 0, protein: 0, carbs: 0, fat: 0 },
+      missingNutrition: true,
+      usdaRateLimited: true,
+    };
+  }
+
+  return null;
 }
 
 export function buildCustomBarcodeProduct(params: {
@@ -1012,4 +1293,196 @@ export async function estimateNutritionFromPhoto(
       },
     },
   ]);
+}
+
+export async function extractBarcodeDigitsFromPhoto(
+  apiKey: string,
+  file: File
+): Promise<string | null> {
+  const key = apiKey.trim();
+  if (!key) return null;
+
+  const compressed = await compressFoodImage(file);
+  for (let i = 0; i < GEMINI_MODELS.length; i++) {
+    const modelName = GEMINI_MODELS[i];
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 15000);
+    try {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(
+        key
+      )}`;
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: 'Read the numeric UPC or EAN retail barcode digits printed on this food package (usually 8, 12, or 13 digits printed directly below or beside the barcode bars, including any small leading and trailing digits). Return empty string if no barcode digits are visible.',
+                },
+                {
+                  inline_data: {
+                    mime_type: compressed.mimeType,
+                    data: compressed.base64,
+                  },
+                },
+              ],
+            },
+          ],
+          generationConfig: {
+            temperature: 0,
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: 'OBJECT',
+              properties: {
+                barcode: { type: 'STRING' },
+              },
+              required: ['barcode'],
+            },
+          },
+        }),
+        signal: controller.signal,
+      });
+
+      if (!res.ok) continue;
+      const data = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!rawText) continue;
+      const parsed = JSON.parse(rawText) as { barcode?: string };
+      const digits = String(parsed.barcode || '').replace(/\D/g, '');
+      if (digits.length >= 6 && digits.length <= 14) {
+        return digits;
+      }
+      return null;
+    } catch {
+      // Try fallback model
+    } finally {
+      window.clearTimeout(timeout);
+    }
+  }
+
+  return null;
+}
+
+export interface ExtractedNutritionLabel {
+  name: string;
+  servingSizeLabel: string;
+  servingGrams: number | null;
+  calories: number;
+  protein: number;
+  carbs: number;
+  fat: number;
+}
+
+export async function extractNutritionLabelFromPhoto(
+  apiKey: string,
+  file: File,
+  nameHint?: string
+): Promise<ExtractedNutritionLabel> {
+  const key = apiKey.trim();
+  if (!key) {
+    throw new Error('Add a free Gemini API key in Settings to scan Nutrition Facts labels.');
+  }
+
+  const compressed = await compressFoodImage(file);
+  const hintClause = nameHint?.trim()
+    ? ` Known product name hint: "${nameHint.trim()}".`
+    : '';
+
+  let lastErr: Error | null = null;
+  for (let i = 0; i < GEMINI_MODELS.length; i++) {
+    const modelName = GEMINI_MODELS[i];
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 20000);
+    try {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(
+        key
+      )}`;
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: `Read the 1-serving Nutrition Facts panel from this food package photo.${hintClause} Extract the food/product name (if visible on the package, otherwise use the hint or a concise description), the household serving size label (e.g. "2 slices" or "1 bar"), the gram or mL weight per 1 serving (or 0 if not listed), and exact per-1-serving Calories, Total Carbohydrate (g), Total Fat (g), and Protein (g).`,
+                },
+                {
+                  inline_data: {
+                    mime_type: compressed.mimeType,
+                    data: compressed.base64,
+                  },
+                },
+              ],
+            },
+          ],
+          generationConfig: {
+            temperature: 0.1,
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: 'OBJECT',
+              properties: {
+                name: { type: 'STRING' },
+                servingSizeLabel: { type: 'STRING' },
+                servingGrams: { type: 'NUMBER' },
+                calories: { type: 'NUMBER' },
+                protein: { type: 'NUMBER' },
+                carbs: { type: 'NUMBER' },
+                fat: { type: 'NUMBER' },
+              },
+              required: [
+                'name',
+                'servingSizeLabel',
+                'servingGrams',
+                'calories',
+                'protein',
+                'carbs',
+                'fat',
+              ],
+            },
+          },
+        }),
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        lastErr = new Error(`Gemini API HTTP ${res.status}`);
+        continue;
+      }
+
+      const data = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!rawText) continue;
+      const parsed = JSON.parse(rawText) as Partial<ExtractedNutritionLabel>;
+      const rawLabel = String(parsed.servingSizeLabel || '1 serving').trim();
+      const gramsNum = toNum(parsed.servingGrams);
+      const gramsFromText = parseServingGramsFromLabel(rawLabel);
+      const servingGrams =
+        gramsNum > 0 ? round1(gramsNum) : gramsFromText !== null ? gramsFromText : null;
+
+      return {
+        name: String(parsed.name || nameHint || '').trim(),
+        servingSizeLabel: rawLabel,
+        servingGrams,
+        calories: Math.max(0, Math.round(toNum(parsed.calories))),
+        protein: round1(toNum(parsed.protein)),
+        carbs: round1(toNum(parsed.carbs)),
+        fat: round1(toNum(parsed.fat)),
+      };
+    } catch (err) {
+      lastErr = err instanceof Error ? err : new Error('Could not read Nutrition Facts label.');
+    } finally {
+      window.clearTimeout(timeout);
+    }
+  }
+
+  throw lastErr ?? new Error('Could not read Nutrition Facts label from photo.');
 }

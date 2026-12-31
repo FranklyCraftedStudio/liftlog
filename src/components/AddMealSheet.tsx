@@ -993,6 +993,10 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                                     <span className="shrink-0 rounded-full border border-sky-500/35 bg-sky-500/15 px-1.5 py-0.5 text-[9px] font-bold text-sky-300">
                                       USDA
                                     </span>
+                                  ) : item.product.dataSource === 'ai_web' ? (
+                                    <span className="shrink-0 rounded-full border border-violet-500/35 bg-violet-500/15 px-1.5 py-0.5 text-[9px] font-bold text-violet-300">
+                                      Web AI
+                                    </span>
                                   ) : null}
                                 </div>
 
@@ -1302,6 +1306,7 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
         <Suspense fallback={null}>
           <LazyBarcodeScannerModal
             open={showScanner}
+            geminiApiKey={geminiApiKey}
             soundEnabled={soundEnabled}
             hapticsEnabled={hapticsEnabled}
             onClose={() => setShowScanner(false)}
@@ -1318,8 +1323,14 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
           initialProduct={portionPrompt.initialProduct}
           existingItem={portionPrompt.existingItem}
           isBookmarked={isPromptItemBookmarked}
+          geminiApiKey={geminiApiKey}
           hapticsEnabled={hapticsEnabled}
           onClose={() => setPortionPrompt(null)}
+          onOpenSettings={() => {
+            setPortionPrompt(null);
+            onClose();
+            onOpenSettings();
+          }}
           onDiscard={() => {
             if (portionPrompt.existingItem) {
               handleRemoveScannedItem(portionPrompt.existingItem.id);
