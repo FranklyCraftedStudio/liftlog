@@ -8,6 +8,7 @@ import {
   MessageSquarePlus,
   RotateCcw,
   StickyNote,
+  X,
 } from 'lucide-react';
 import { getMuscleBadgeStyle, RIR_OPTIONS } from '../config';
 import type {
@@ -42,6 +43,7 @@ interface QueueCardProps {
   onChangeUnitPref?: (exerciseName: string, unit: WeightUnit) => void;
   onOpenPlateCalc?: (weight: number, unit: WeightUnit, onApply: (wt: number, u: WeightUnit) => void) => void;
   onStartSetRest?: (exerciseName: string, setNumber: number, totalSets: number) => void;
+  onRemoveItem?: (queueItemId: string) => void;
   onLogSets: (payloads: LogSetPayload[], queueItemId: string) => void;
 }
 
@@ -56,6 +58,7 @@ export const QueueCard: React.FC<QueueCardProps> = ({
   onChangeUnitPref,
   onOpenPlateCalc,
   onStartSetRest,
+  onRemoveItem,
   onLogSets,
 }) => {
   const unit: WeightUnit = draft?.unit ?? preferredUnit;
@@ -70,6 +73,7 @@ export const QueueCard: React.FC<QueueCardProps> = ({
   const [showNoteInput, setShowNoteInput] = useState<boolean>(false);
   const [nextIsWarmup, setNextIsWarmup] = useState<boolean>(false);
   const [editingSetIdx, setEditingSetIdx] = useState<number | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState<boolean>(false);
 
   const persistDraft = (patch: Partial<QueueCardDraft>) => {
     onDraftChange(item.id, {
@@ -225,32 +229,70 @@ export const QueueCard: React.FC<QueueCardProps> = ({
             {item.exercise}
           </h2>
 
-          {/* Unit Toggle + Plate Calculator Quick Pills */}
+          {/* Unit Toggle + Plate Calculator + Remove Quick Pills */}
           <div className="flex shrink-0 items-center gap-1">
-            <button
-              type="button"
-              onClick={handleSwitchUnit}
-              title="Toggle lb / kg for cable stacks or metric plates"
-              className="rounded-lg border border-zinc-700 bg-zinc-800/90 px-2 py-1 text-[10px] font-extrabold uppercase text-zinc-200 transition hover:border-emerald-500/40 active:scale-95"
-            >
-              {unit}
-            </button>
-            {onOpenPlateCalc && (
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic(8, hapticsEnabled);
-                  onOpenPlateCalc(weight, unit, (nextWt, nextU) => {
-                    onChangeUnitPref?.(item.exercise, nextU);
-                    persistDraft({ weight: nextWt, unit: nextU });
-                  });
-                }}
-                title="Open Plate Calculator"
-                className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1 text-[10px] font-bold text-emerald-300 transition hover:border-emerald-500/40 active:scale-95"
-              >
-                <Disc className="h-3 w-3" />
-                <span>Plates</span>
-              </button>
+            {confirmRemove && onRemoveItem ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic(12, hapticsEnabled);
+                    onRemoveItem(item.id);
+                  }}
+                  className="rounded-lg border border-rose-500/50 bg-rose-500/20 px-2 py-1 text-[10px] font-extrabold text-rose-300 transition active:scale-95"
+                >
+                  Remove
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmRemove(false)}
+                  className="rounded-lg border border-zinc-700 bg-zinc-800 px-2 py-1 text-[10px] font-bold text-zinc-300 transition active:scale-95"
+                >
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={handleSwitchUnit}
+                  title="Toggle lb / kg for cable stacks or metric plates"
+                  className="rounded-lg border border-zinc-700 bg-zinc-800/90 px-2 py-1 text-[10px] font-extrabold uppercase text-zinc-200 transition hover:border-emerald-500/40 active:scale-95"
+                >
+                  {unit}
+                </button>
+                {onOpenPlateCalc && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic(8, hapticsEnabled);
+                      onOpenPlateCalc(weight, unit, (nextWt, nextU) => {
+                        onChangeUnitPref?.(item.exercise, nextU);
+                        persistDraft({ weight: nextWt, unit: nextU });
+                      });
+                    }}
+                    title="Open Plate Calculator"
+                    className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1 text-[10px] font-bold text-emerald-300 transition hover:border-emerald-500/40 active:scale-95"
+                  >
+                    <Disc className="h-3 w-3" />
+                    <span>Plates</span>
+                  </button>
+                )}
+                {onRemoveItem && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic(8, hapticsEnabled);
+                      setConfirmRemove(true);
+                    }}
+                    aria-label={`Remove ${item.exercise} from queue`}
+                    title="Remove exercise from queue"
+                    className="flex h-6 w-6 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-500 transition hover:border-rose-500/40 hover:text-rose-400 active:scale-95"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </>
             )}
           </div>
         </div>

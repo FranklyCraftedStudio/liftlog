@@ -87,9 +87,18 @@ export async function fetchQueueAndExercises(
       throw new Error(data.error);
     }
 
-    const queue = Array.isArray(data.queue)
+    const rawQueue = Array.isArray(data.queue)
       ? data.queue.map((item, idx) => normalizeQueueItem(item, idx))
       : [];
+    const seenQueueIds = new Set<string>();
+    const queue = rawQueue.map((item, idx) => {
+      let uniqueId = item.id;
+      if (seenQueueIds.has(uniqueId)) {
+        uniqueId = `${item.id}-r${item.row ?? idx + 2}`;
+      }
+      seenQueueIds.add(uniqueId);
+      return uniqueId === item.id ? item : { ...item, id: uniqueId };
+    });
 
     const rawExercises = Array.isArray(data.exercises)
       ? data.exercises.filter((e): e is string => typeof e === 'string' && e.trim().length > 0)

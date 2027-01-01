@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, CloudUpload, Layers, Plus, RefreshCw } from 'lucide-react';
-import { AddExerciseSheet } from './components/AddExerciseSheet';
+import { CheckCircle2, CloudUpload, Layers, ListPlus, Plus, RefreshCw, Zap } from 'lucide-react';
+import { AddExerciseSheet, type AddExerciseMode } from './components/AddExerciseSheet';
 import { AddMealSheet, type AddMealInitialMode } from './components/AddMealSheet';
 import { BottomNav } from './components/BottomNav';
 import { HeaderBar } from './components/HeaderBar';
@@ -74,6 +74,7 @@ import type {
   WorkoutTemplate,
   WorkoutTemplateItem,
 } from './types';
+import { round1 } from './utils/date';
 import { playLogConfirmCue, triggerHaptic, unlockAudio } from './utils/feedback';
 import {
   isNativeAndroidApp,
@@ -248,6 +249,7 @@ export function App() {
   const [hasLoadedOnce, setHasLoadedOnce] = useState<boolean>(() => loadCachedQueue() !== null);
 
   const [showAddSheet, setShowAddSheet] = useState<boolean>(false);
+  const [addExerciseMode, setAddExerciseMode] = useState<AddExerciseMode>('queue');
   const [showTemplatesSheet, setShowTemplatesSheet] = useState<boolean>(false);
   const [showAddMeal, setShowAddMeal] = useState<boolean>(false);
   const [addMealMode, setAddMealMode] = useState<AddMealInitialMode>('photo');
@@ -264,6 +266,8 @@ export function App() {
 
   const toastTimerRef = useRef<number | null>(null);
   const retryingRef = useRef<boolean>(false);
+  const queueMutationEpochRef = useRef<number>(0);
+  const inFlightQueueSyncCountRef = useRef<number>(0);
   const inFlightSetsRef = useRef<Map<string, InFlightSetTracker>>(new Map());
   const inFlightMealsRef = useRef<Map<string, InFlightMealTracker>>(new Map());
 
@@ -413,11 +417,19 @@ export function App() {
         enqueueMiscSync(syncPayload);
         return;
       }
-      void postSyncActiveQueue(trimmed, syncPayload).catch((err) => {
-        if (!isLegacyUnsupportedEndpointError(err)) {
-          enqueueMiscSync(syncPayload);
-        }
-      });
+      inFlightQueueSyncCountRef.current += 1;
+      void postSyncActiveQueue(trimmed, syncPayload)
+        .catch((err) => {
+          if (!isLegacyUnsupportedEndpointError(err)) {
+            enqueueMiscSync(syncPayload);
+          }
+        })
+        .finally(() => {
+          inFlightQueueSyncCountRef.current = Math.max(
+            0,
+            inFlightQueueSyncCountRef.current - 1
+          );
+        });
     },
     [enqueueMiscSync, settings.apiUrl]
   );
@@ -704,6 +716,7 @@ export function App() {
       }
     ) => {
       const targetUrl = overrideUrl !== undefined ? overrideUrl : settings.apiUrl;
+      const syncStartEpoch = queueMutationEpochRef.current;
       setIsSyncing(true);
       try {
         const data = await fetchQueueAndExercises(targetUrl, {
@@ -713,8 +726,25 @@ export function App() {
           const hasPendingQueueSync = loadOfflineMisc().some(
             (m) => m.payload.type === 'sync_queue'
           );
-          if (!hasPendingQueueSync) {
-            setQueue(data.queue);
+          const localQueueChangedDuringFetch =
+            queueMutationEpochRef.current !== syncStartEpoch ||
+            inFlightQueueSyncCountRef.current > 0;
+
+          if (!hasPendingQueueSync && !localQueueChangedDuringFetch) {
+            const completedQueueIds = new Set<string>();
+            for (const o of loadOfflineQueue()) {
+              if (o.payload.queueId) completedQueueIds.add(o.payload.queueId);
+            }
+            for (const tracker of inFlightSetsRef.current.values()) {
+              if (tracker.previousSnapshot.queueId) {
+                completedQueueIds.add(tracker.previousSnapshot.queueId);
+              }
+            }
+            const reconciledQueue =
+              completedQueueIds.size > 0
+                ? data.queue.filter((q) => !completedQueueIds.has(q.id))
+                : data.queue;
+            setQueue(reconciledQueue);
           }
         }
         if (data.exercises.length > 0) {
@@ -1294,8 +1324,22 @@ export function App() {
       }
 
       if (removeQueueId) {
+        queueMutationEpochRef.current += 1;
         setQueue((prev) => prev.filter((item) => item.id !== removeQueueId));
         handleQueueDraftChange(removeQueueId, null);
+        setOfflineMisc((prev) =>
+          prev.map((m) =>
+            m.payload.type === 'sync_queue'
+              ? {
+                  ...m,
+                  payload: {
+                    ...m.payload,
+                    queue: m.payload.queue.filter((q) => q.id !== removeQueueId),
+                  },
+                }
+              : m
+          )
+        );
       }
 
       if (rawPayloads[0].date === getTodayISO()) {
@@ -2358,6 +2402,85 @@ export function App() {
   );
 
   // Workout Templates & In-App Queue Builder handlers
+  const handleAddExerciseToQueue = useCallback(
+    (
+      itemData: Omit<QueueItem, 'id' | 'row'>,
+      options: { unit: WeightUnit; rawWeight: number }
+    ) => {
+      const cleanExercise = itemData.exercise.trim();
+      if (!cleanExercise) return;
+
+      triggerHaptic(14, settings.hapticsEnabled);
+      const newId = `Q-${makeLocalId()}`;
+      const newItem: QueueItem = {
+        id: newId,
+        date: getTodayISO(),
+        muscleGroup: itemData.muscleGroup || 'Other',
+        exercise: cleanExercise,
+        sets: Math.max(1, Math.round(itemData.sets)),
+        reps: Math.max(1, Math.round(itemData.reps)),
+        weight: Math.max(0, round1(itemData.weight)),
+        notes: itemData.notes ?? '',
+      };
+
+      handleSaveExerciseUnitPref(cleanExercise, options.unit);
+      if (options.unit === 'kg') {
+        handleQueueDraftChange(newId, {
+          weight: Math.max(0, round1(options.rawWeight)),
+          reps: newItem.reps,
+          sets: newItem.sets,
+          unit: 'kg',
+          rir: '',
+          notes: newItem.notes ?? '',
+          completedSets: [],
+          updatedAt: new Date().toISOString(),
+        });
+      }
+
+      const nextQueue = [...queue, newItem];
+      queueMutationEpochRef.current += 1;
+      setQueue(nextQueue);
+      pushQueueToCloud(nextQueue);
+
+      setExercises((prev) => {
+        if (prev.some((e) => e.trim().toLowerCase() === cleanExercise.toLowerCase())) {
+          return prev;
+        }
+        return [...prev, cleanExercise].sort((a, b) => a.localeCompare(b));
+      });
+
+      setActiveTab('queue');
+      showToast(
+        `Added "${cleanExercise}" to Queue (${newItem.sets}×${newItem.reps})`,
+        'success'
+      );
+    },
+    [
+      handleQueueDraftChange,
+      handleSaveExerciseUnitPref,
+      pushQueueToCloud,
+      queue,
+      settings.hapticsEnabled,
+      showToast,
+    ]
+  );
+
+  const handleRemoveQueueItem = useCallback(
+    (queueItemId: string) => {
+      const target = queue.find((item) => item.id === queueItemId);
+      const nextQueue = queue.filter((item) => item.id !== queueItemId);
+      queueMutationEpochRef.current += 1;
+      setQueue(nextQueue);
+      handleQueueDraftChange(queueItemId, null);
+      pushQueueToCloud(nextQueue);
+      showToast(
+        target ? `Removed "${target.exercise}" from Queue` : 'Removed from Queue',
+        'info'
+      );
+    },
+    [handleQueueDraftChange, pushQueueToCloud, queue, showToast]
+  );
+
   const handleLoadQueueItems = useCallback(
     (items: WorkoutTemplateItem[], mode: 'replace' | 'append', label: string) => {
       const today = getTodayISO();
@@ -2372,14 +2495,13 @@ export function App() {
         notes: it.notes ?? '',
       }));
 
-      setQueue((prev) => {
-        const nextQueue = mode === 'append' ? [...prev, ...createdItems] : createdItems;
-        if (mode === 'replace') {
-          setQueueDrafts({});
-        }
-        pushQueueToCloud(nextQueue);
-        return nextQueue;
-      });
+      const nextQueue = mode === 'append' ? [...queue, ...createdItems] : createdItems;
+      queueMutationEpochRef.current += 1;
+      if (mode === 'replace') {
+        setQueueDrafts({});
+      }
+      setQueue(nextQueue);
+      pushQueueToCloud(nextQueue);
 
       setExercises((prev) => {
         const merged = new Set(prev);
@@ -2389,7 +2511,7 @@ export function App() {
 
       showToast(`Loaded "${label}" (${createdItems.length} exercises)`, 'success');
     },
-    [pushQueueToCloud, showToast]
+    [pushQueueToCloud, queue, showToast]
   );
 
   const handleSaveWorkoutTemplate = useCallback(
@@ -2419,6 +2541,7 @@ export function App() {
   );
 
   const handleClearQueue = useCallback(() => {
+    queueMutationEpochRef.current += 1;
     setQueue([]);
     setQueueDrafts({});
     pushQueueToCloud([]);
@@ -2994,7 +3117,7 @@ export function App() {
                 />
               )}
 
-              {/* Workout Queue Toolbar (Templates / Repeat Last Session) */}
+              {/* Workout Queue Toolbar (Add to Queue / Templates) */}
               <div className="flex items-center justify-between gap-2 rounded-2xl border border-zinc-800/90 bg-zinc-900/90 px-3.5 py-2.5">
                 <div className="min-w-0">
                   <p className="text-xs font-extrabold uppercase tracking-wider text-zinc-300">
@@ -3004,17 +3127,32 @@ export function App() {
                     Progress auto-saves if you switch tabs mid-workout
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    triggerHaptic(10, settings.hapticsEnabled);
-                    setShowTemplatesSheet(true);
-                  }}
-                  className="flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 text-xs font-extrabold text-emerald-300 transition active:scale-95"
-                >
-                  <Layers className="h-3.5 w-3.5" />
-                  <span>Templates</span>
-                </button>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic(10, settings.hapticsEnabled);
+                      setEditingLiftEntry(null);
+                      setAddExerciseMode('queue');
+                      setShowAddSheet(true);
+                    }}
+                    className="flex min-h-[38px] items-center gap-1 rounded-xl bg-emerald-500 px-2.5 text-xs font-extrabold text-zinc-950 transition hover:bg-emerald-400 active:scale-95"
+                  >
+                    <Plus className="h-3.5 w-3.5" strokeWidth={2.8} />
+                    <span>Add</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic(10, settings.hapticsEnabled);
+                      setShowTemplatesSheet(true);
+                    }}
+                    className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-2.5 text-xs font-extrabold text-emerald-300 transition active:scale-95"
+                  >
+                    <Layers className="h-3.5 w-3.5" />
+                    <span>Templates</span>
+                  </button>
+                </div>
               </div>
 
               {offlineQueue.length > 0 && (
@@ -3058,15 +3196,28 @@ export function App() {
                     All sets logged!
                   </h2>
                   <p className="mt-1.5 max-w-xs text-sm text-zinc-400">
-                    Load a Push / Pull / Legs routine, repeat your last session, or add an ad-hoc
-                    exercise below.
+                    Add exercises to your queue to log set-by-set, load a routine, or instant-log
+                    completed sets straight to your Sheet.
                   </p>
 
                   <div className="mt-6 flex w-full max-w-xs flex-col gap-2.5">
                     <button
                       type="button"
-                      onClick={() => setShowTemplatesSheet(true)}
+                      onClick={() => {
+                        setEditingLiftEntry(null);
+                        setAddExerciseMode('queue');
+                        setShowAddSheet(true);
+                      }}
                       className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-sm font-extrabold text-zinc-950 shadow-md shadow-emerald-500/20 transition hover:bg-emerald-400 active:scale-[0.98]"
+                    >
+                      <ListPlus className="h-5 w-5" strokeWidth={2.5} />
+                      <span>Add Exercise to Queue</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowTemplatesSheet(true)}
+                      className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 text-sm font-extrabold text-emerald-300 transition hover:bg-emerald-500/20 active:scale-[0.98]"
                     >
                       <Layers className="h-5 w-5" strokeWidth={2.5} />
                       <span>Load Template / Last Session</span>
@@ -3074,11 +3225,15 @@ export function App() {
 
                     <button
                       type="button"
-                      onClick={() => setShowAddSheet(true)}
-                      className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-zinc-800/90 px-4 text-sm font-extrabold text-zinc-100 transition hover:bg-zinc-800 active:scale-[0.98]"
+                      onClick={() => {
+                        setEditingLiftEntry(null);
+                        setAddExerciseMode('instant');
+                        setShowAddSheet(true);
+                      }}
+                      className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-zinc-800/90 px-4 text-xs font-extrabold text-zinc-100 transition hover:bg-zinc-800 active:scale-[0.98]"
                     >
-                      <Plus className="h-5 w-5 text-emerald-400" strokeWidth={2.8} />
-                      <span>Add Ad-Hoc Exercise</span>
+                      <Zap className="h-4 w-4 text-emerald-400" />
+                      <span>Instant Log to Sheet</span>
                     </button>
 
                     {!isMockMode && (
@@ -3101,7 +3256,7 @@ export function App() {
                   const exKey = normalizeExerciseKey(item.exercise);
                   return (
                     <QueueCard
-                      key={`${item.id}-${item.row ?? 'x'}`}
+                      key={item.id}
                       item={item}
                       draft={queueDrafts[item.id]}
                       prRecord={prRecordsByExercise.get(exKey)}
@@ -3112,6 +3267,7 @@ export function App() {
                       onChangeUnitPref={handleSaveExerciseUnitPref}
                       onOpenPlateCalc={openPlateCalculator}
                       onStartSetRest={handleStartIntermediateSetRest}
+                      onRemoveItem={handleRemoveQueueItem}
                       onLogSets={(payloads, queueId) => handleLogSets(payloads, queueId)}
                     />
                   );
@@ -3166,6 +3322,7 @@ export function App() {
                 onOpenAddExercise={() => {
                   triggerHaptic(10, settings.hapticsEnabled);
                   setEditingLiftEntry(null);
+                  setAddExerciseMode('instant');
                   setShowAddSheet(true);
                 }}
                 onEditLift={(entry) => {
@@ -3241,6 +3398,7 @@ export function App() {
             onClick={() => {
               triggerHaptic(12, settings.hapticsEnabled);
               setEditingLiftEntry(null);
+              setAddExerciseMode('queue');
               setShowAddSheet(true);
             }}
             aria-label="Add Exercise"
@@ -3282,6 +3440,7 @@ export function App() {
       {/* Modals / Sheets */}
       <AddExerciseSheet
         open={showAddSheet}
+        initialMode={addExerciseMode}
         exercises={exercises}
         sessionLog={sessionLog}
         prRecordsByExercise={prRecordsByExercise}
@@ -3295,6 +3454,7 @@ export function App() {
         }}
         onChangeUnitPref={handleSaveExerciseUnitPref}
         onOpenPlateCalc={openPlateCalculator}
+        onQueueExercise={handleAddExerciseToQueue}
         onLogExercise={(payload) => handleLogSets([payload])}
         onUpdateExercise={handleUpdateLift}
       />

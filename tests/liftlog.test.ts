@@ -21,6 +21,7 @@ import {
 } from '../src/utils/date.ts';
 import {
   buildExercisePrRecords,
+  buildLatestExerciseTargets,
   buildPayloadsFromCompletedSets,
   calculatePlatesPerSide,
   estimateOneRepMax,
@@ -187,6 +188,66 @@ describe('PR detection, 1RM estimation, Plate Calculator & Multi-Set Volume', ()
     assert.equal(kgToLb(100), 220.5);
     assert.equal(lbToKg(220.5), 100);
     assert.equal(round1(14.1 + 12.2), 26.3);
+  });
+
+  it('aggregates total working sets and top working weight across split drop/pyramid rows on the latest workout day', () => {
+    const history: SessionLogEntry[] = [
+      {
+        localId: 'older',
+        loggedAt: '2026-12-26T15:00:00.000Z',
+        status: 'synced',
+        payload: {
+          queueId: '',
+          date: '2026-12-26',
+          muscleGroup: 'Chest',
+          exercise: 'Incline DB Press',
+          sets: 4,
+          reps: 10,
+          weight: 55,
+          rir: '2',
+          notes: '',
+        },
+      },
+      {
+        localId: 'drop-2',
+        loggedAt: '2026-12-30T15:05:00.000Z',
+        status: 'synced',
+        payload: {
+          queueId: '',
+          date: '2026-12-30',
+          muscleGroup: 'Chest',
+          exercise: 'Incline DB Press',
+          sets: 2,
+          reps: 10,
+          weight: 60,
+          rir: '1',
+          notes: '',
+        },
+      },
+      {
+        localId: 'top-1',
+        loggedAt: '2026-12-30T15:02:00.000Z',
+        status: 'synced',
+        payload: {
+          queueId: '',
+          date: '2026-12-30',
+          muscleGroup: 'Chest',
+          exercise: 'Incline DB Press',
+          sets: 1,
+          reps: 8,
+          weight: 70,
+          rir: '1',
+          notes: '',
+        },
+      },
+    ];
+
+    const latest = buildLatestExerciseTargets(history).get('incline db press');
+    assert.ok(latest);
+    assert.equal(latest.date, '2026-12-30');
+    assert.equal(latest.sets, 3);
+    assert.equal(latest.weight, 70);
+    assert.equal(latest.reps, 8);
   });
 });
 

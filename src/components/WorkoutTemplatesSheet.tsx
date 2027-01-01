@@ -12,6 +12,7 @@ import { BUILTIN_WORKOUT_TEMPLATES, getMuscleBadgeStyle, getTodayISO } from '../
 import type { QueueItem, SessionLogEntry, WorkoutTemplate, WorkoutTemplateItem } from '../types';
 import { useModalBackHandler } from '../utils/backStack';
 import { triggerHaptic } from '../utils/feedback';
+import { buildLatestExerciseTargets } from '../utils/pr';
 
 interface WorkoutTemplatesSheetProps {
   open: boolean;
@@ -44,22 +45,10 @@ export const WorkoutTemplatesSheet: React.FC<WorkoutTemplatesSheetProps> = ({
   useModalBackHandler(open, onClose);
 
   // Map latest working weight & reps per exercise so starter templates auto-scale to the lifter!
-  const latestByExercise = useMemo(() => {
-    const map = new Map<string, SessionLogEntry>();
-    for (const entry of sessionLog) {
-      const key = entry.payload.exercise.trim().toLowerCase();
-      if (!key) continue;
-      const prev = map.get(key);
-      if (
-        !prev ||
-        entry.payload.date > prev.payload.date ||
-        (entry.payload.date === prev.payload.date && entry.loggedAt > prev.loggedAt)
-      ) {
-        map.set(key, entry);
-      }
-    }
-    return map;
-  }, [sessionLog]);
+  const latestByExercise = useMemo(
+    () => buildLatestExerciseTargets(sessionLog),
+    [sessionLog]
+  );
 
   // Most recent completed workout date's unique exercise list
   const lastSessionGroup = useMemo(() => {
@@ -106,8 +95,8 @@ export const WorkoutTemplatesSheet: React.FC<WorkoutTemplatesSheetProps> = ({
       if (!prev) return item;
       return {
         ...item,
-        weight: prev.payload.weight > 0 ? prev.payload.weight : item.weight,
-        reps: prev.payload.reps > 0 ? prev.payload.reps : item.reps,
+        weight: prev.weight > 0 ? prev.weight : item.weight,
+        reps: prev.reps > 0 ? prev.reps : item.reps,
       };
     });
 

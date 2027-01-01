@@ -255,6 +255,71 @@ export function calculatePlatesPerSide(
   };
 }
 
+export interface LatestExerciseTarget {
+  date: string;
+  loggedAt: string;
+  muscleGroup: string;
+  exercise: string;
+  sets: number;
+  reps: number;
+  weight: number;
+}
+
+/**
+ * Summarizes the most recent workout day per exercise, summing working sets across split
+ * pyramid/drop-set rows on that same date while selecting the top working weight's reps.
+ */
+export function buildLatestExerciseTargets(
+  sessionLog: SessionLogEntry[]
+): Map<string, LatestExerciseTarget> {
+  const newestDateByEx = new Map<string, string>();
+  for (const entry of sessionLog) {
+    const key = normalizeExerciseKey(entry.payload.exercise || '');
+    if (!key) continue;
+    const prevDate = newestDateByEx.get(key);
+    if (!prevDate || entry.payload.date > prevDate) {
+      newestDateByEx.set(key, entry.payload.date);
+    }
+  }
+
+  const result = new Map<string, LatestExerciseTarget>();
+  for (const entry of sessionLog) {
+    const key = normalizeExerciseKey(entry.payload.exercise || '');
+    if (!key) continue;
+    const targetDate = newestDateByEx.get(key);
+    if (entry.payload.date !== targetDate) continue;
+
+    const existing = result.get(key);
+    const setsCount = Math.max(1, Math.round(entry.payload.sets || 1));
+    if (!existing) {
+      result.set(key, {
+        date: entry.payload.date,
+        loggedAt: entry.loggedAt,
+        muscleGroup: entry.payload.muscleGroup,
+        exercise: entry.payload.exercise,
+        sets: setsCount,
+        reps: entry.payload.reps,
+        weight: entry.payload.weight,
+      });
+    } else {
+      existing.sets += setsCount;
+      if (
+        entry.payload.weight > existing.weight ||
+        (entry.payload.weight === existing.weight && entry.loggedAt > existing.loggedAt)
+      ) {
+        existing.weight = entry.payload.weight;
+        existing.reps = entry.payload.reps;
+        existing.muscleGroup = entry.payload.muscleGroup || existing.muscleGroup;
+      }
+      if (entry.loggedAt > existing.loggedAt) {
+        existing.loggedAt = entry.loggedAt;
+      }
+    }
+  }
+
+  return result;
+}
+
 /**
  * Groups completed working sets by distinct weight so pyramid/drop sets record 100% accurate
  * training volume (e.g. 200x6 + 160x10 logs two exact entries instead of a 200x8 inflation).

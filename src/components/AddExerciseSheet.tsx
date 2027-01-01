@@ -1,5 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Award, Calendar, Check, Disc, History, Search, X } from 'lucide-react';
+import {
+  Award,
+  Calendar,
+  Check,
+  CheckCheck,
+  Disc,
+  History,
+  ListPlus,
+  Search,
+  X,
+  Zap,
+} from 'lucide-react';
 import {
   getMuscleBadgeStyle,
   getTodayISO,
@@ -7,11 +18,18 @@ import {
   MUSCLE_GROUPS,
   RIR_OPTIONS,
 } from '../config';
-import type { ExercisePreference, LogSetPayload, SessionLogEntry, WeightUnit } from '../types';
+import type {
+  ExercisePreference,
+  LogSetPayload,
+  QueueItem,
+  SessionLogEntry,
+  WeightUnit,
+} from '../types';
 import { useModalBackHandler } from '../utils/backStack';
 import { round1 } from '../utils/date';
 import { triggerHaptic } from '../utils/feedback';
 import {
+  buildLatestExerciseTargets,
   evaluateExercisePr,
   formatWeightDelta,
   kgToLb,
@@ -21,8 +39,11 @@ import {
 } from '../utils/pr';
 import { NumberStepper } from './NumberStepper';
 
+export type AddExerciseMode = 'queue' | 'instant';
+
 interface AddExerciseSheetProps {
   open: boolean;
+  initialMode?: AddExerciseMode;
   exercises: string[];
   sessionLog?: SessionLogEntry[];
   prRecordsByExercise?: ReadonlyMap<string, ExercisePrRecord>;
@@ -33,12 +54,17 @@ interface AddExerciseSheetProps {
   onClose: () => void;
   onChangeUnitPref?: (exerciseName: string, unit: WeightUnit) => void;
   onOpenPlateCalc?: (weight: number, unit: WeightUnit, onApply: (wt: number, u: WeightUnit) => void) => void;
+  onQueueExercise?: (
+    item: Omit<QueueItem, 'id' | 'row'>,
+    options: { unit: WeightUnit; rawWeight: number }
+  ) => void;
   onLogExercise: (payload: LogSetPayload) => void;
   onUpdateExercise?: (localId: string, payload: LogSetPayload) => void;
 }
 
 export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
   open,
+  initialMode = 'queue',
   exercises,
   sessionLog = [],
   prRecordsByExercise,
@@ -49,9 +75,11 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
   onClose,
   onChangeUnitPref,
   onOpenPlateCalc,
+  onQueueExercise,
   onLogExercise,
   onUpdateExercise,
 }) => {
+  const [mode, setMode] = useState<AddExerciseMode>(initialMode);
   const [query, setQuery] = useState('');
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [date, setDate] = useState<string>(() => targetDate || getTodayISO());
@@ -66,22 +94,10 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
 
   useModalBackHandler(open, onClose);
 
-  const latestByExercise = useMemo(() => {
-    const map = new Map<string, SessionLogEntry>();
-    for (const entry of sessionLog) {
-      const key = entry.payload.exercise.trim().toLowerCase();
-      if (!key) continue;
-      const existing = map.get(key);
-      if (
-        !existing ||
-        entry.payload.date > existing.payload.date ||
-        (entry.payload.date === existing.payload.date && entry.loggedAt > existing.loggedAt)
-      ) {
-        map.set(key, entry);
-      }
-    }
-    return map;
-  }, [sessionLog]);
+  const latestByExercise = useMemo(
+    () => buildLatestExerciseTargets(sessionLog),
+    [sessionLog]
+  );
 
   // Always reset cleanly on fresh open so cancelled drafts never leak into future opens
   useEffect(() => {
@@ -91,6 +107,7 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
 
     if (editingEntry) {
       const p = editingEntry.payload;
+      setMode('instant');
       setQuery(p.exercise);
       setDate(p.date || getTodayISO());
       setMuscleGroup(p.muscleGroup);
@@ -101,7 +118,10 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
       setRir(p.rir ?? '');
       setNotes(p.notes ?? '');
     } else {
-      setDate(targetDate || getTodayISO());
+      const resolvedDate = targetDate || getTodayISO();
+      const isPastDate = resolvedDate !== getTodayISO();
+      setMode(!onQueueExercise || isPastDate ? 'instant' : initialMode);
+      setDate(resolvedDate);
       setQuery('');
       setMuscleGroup('Chest');
       setUnit('lb');
@@ -111,7 +131,7 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
       setRir('');
       setNotes('');
     }
-  }, [open, editingEntry, targetDate]);
+  }, [open, editingEntry, initialMode, onQueueExercise, targetDate]);
 
   const todayIso = getTodayISO();
   const isTodaySelected = date === todayIso;
@@ -162,11 +182,11 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
     const prev = latestByExercise.get(key);
     if (prev) {
       lastAutofilledRef.current = key;
-      setMuscleGroup(prev.payload.muscleGroup || inferMuscleGroup(name));
+      setMuscleGroup(prev.muscleGroup || inferMuscleGroup(name));
       setUnit(prefUnit);
-      setWeight(prefUnit === 'kg' ? lbToKg(prev.payload.weight) : prev.payload.weight);
-      setReps(prev.payload.reps);
-      setSets(prev.payload.sets);
+      setWeight(prefUnit === 'kg' ? lbToKg(prev.weight) : prev.weight);
+      setReps(prev.reps);
+      setSets(prev.sets);
     } else {
       setUnit(prefUnit);
       const guessed = inferMuscleGroup(name);
@@ -191,8 +211,31 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  const safeSets = Math.max(1, Math.round(sets));
+  const safeReps = Math.max(1, Math.round(reps));
+  const isQueueMode = !editingEntry && mode === 'queue' && Boolean(onQueueExercise);
+
+  const submitToQueue = () => {
+    const exerciseName = query.trim();
+    if (!exerciseName || !onQueueExercise) return;
+
+    const finalWeightLb = unit === 'kg' ? kgToLb(weight) : Math.max(0, round1(weight));
+    onQueueExercise(
+      {
+        date: getTodayISO(),
+        muscleGroup,
+        exercise: exerciseName,
+        sets: safeSets,
+        reps: safeReps,
+        weight: finalWeightLb,
+        notes: notes.trim(),
+      },
+      { unit, rawWeight: Math.max(0, round1(weight)) }
+    );
+    onClose();
+  };
+
+  const submitInstantLog = () => {
     const exerciseName = query.trim();
     if (!exerciseName) return;
 
@@ -211,8 +254,8 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
       date: date || getTodayISO(),
       muscleGroup,
       exercise: exerciseName,
-      sets: Math.max(1, Math.round(sets)),
-      reps: Math.max(1, Math.round(reps)),
+      sets: safeSets,
+      reps: safeReps,
       weight: finalWeightLb,
       rir,
       notes: finalNotes,
@@ -225,6 +268,15 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
     }
 
     onClose();
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isQueueMode) {
+      submitToQueue();
+    } else {
+      submitInstantLog();
+    }
   };
 
   return (
@@ -248,27 +300,36 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
                 <h2 className="text-lg font-extrabold tracking-tight text-white">
                   {editingEntry ? 'Edit Logged Set' : 'Add Exercise'}
                 </h2>
-                <label className="relative inline-flex cursor-pointer items-center gap-1 rounded-full border border-zinc-700 bg-zinc-950 px-2.5 py-0.5 text-[11px] font-bold transition hover:border-emerald-500/50">
-                  <Calendar className="h-3 w-3 text-emerald-400" />
-                  <span className={isTodaySelected ? 'text-emerald-300' : 'text-amber-300'}>
-                    {isTodaySelected ? 'Today' : date}
+                {isQueueMode ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300">
+                    <ListPlus className="h-3 w-3" />
+                    <span>Active Queue</span>
                   </span>
-                  <input
-                    type="date"
-                    value={date}
-                    max={todayIso}
-                    aria-label="Workout date"
-                    onChange={(e) => {
-                      if (e.target.value) setDate(e.target.value);
-                    }}
-                    className="absolute inset-0 cursor-pointer opacity-0"
-                  />
-                </label>
+                ) : (
+                  <label className="relative inline-flex cursor-pointer items-center gap-1 rounded-full border border-zinc-700 bg-zinc-950 px-2.5 py-0.5 text-[11px] font-bold transition hover:border-emerald-500/50">
+                    <Calendar className="h-3 w-3 text-emerald-400" />
+                    <span className={isTodaySelected ? 'text-emerald-300' : 'text-amber-300'}>
+                      {isTodaySelected ? 'Today' : date}
+                    </span>
+                    <input
+                      type="date"
+                      value={date}
+                      max={todayIso}
+                      aria-label="Workout date"
+                      onChange={(e) => {
+                        if (e.target.value) setDate(e.target.value);
+                      }}
+                      className="absolute inset-0 cursor-pointer opacity-0"
+                    />
+                  </label>
+                )}
               </div>
               <p className="text-xs text-zinc-400">
                 {editingEntry
                   ? 'Update weight, reps, sets, RIR, or notes'
-                  : 'Log an unqueued or extra set'}
+                  : isQueueMode
+                    ? 'Add to Active Queue to log set-by-set with rest timer'
+                    : 'Instant log completed sets straight to Google Sheets'}
               </p>
             </div>
             <button
@@ -280,6 +341,41 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
               <X className="h-5 w-5" />
             </button>
           </div>
+
+          {!editingEntry && onQueueExercise && (
+            <div className="mt-3 grid grid-cols-2 gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950 p-1">
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic(8, hapticsEnabled);
+                  setMode('queue');
+                }}
+                className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg text-xs font-extrabold transition ${
+                  mode === 'queue'
+                    ? 'bg-emerald-500 text-zinc-950'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <ListPlus className="h-4 w-4" />
+                <span>Add to Queue</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic(8, hapticsEnabled);
+                  setMode('instant');
+                }}
+                className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg text-xs font-extrabold transition ${
+                  mode === 'instant'
+                    ? 'bg-emerald-500 text-zinc-950'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <Zap className="h-4 w-4" />
+                <span>Instant Log</span>
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Scrollable Form Body */}
@@ -354,8 +450,8 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
                   <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-bold text-emerald-300">
                     <History className="h-3 w-3 shrink-0" />
                     <span>
-                      Last: {matchedLastEntry.payload.sets}×{matchedLastEntry.payload.reps} @{' '}
-                      {matchedLastEntry.payload.weight} lb · {matchedLastEntry.payload.date}
+                      Last: {matchedLastEntry.sets}×{matchedLastEntry.reps} @{' '}
+                      {matchedLastEntry.weight} lb · {matchedLastEntry.date}
                     </span>
                   </span>
                 )}
@@ -443,7 +539,7 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
             </div>
 
             <NumberStepper
-              label="Weight"
+              label={isQueueMode ? 'Target Weight' : 'Weight'}
               unit={unit === 'kg' ? `kg (≈ ${effectiveWeightLb} lb)` : 'lb'}
               value={weight}
               step={2.5}
@@ -456,7 +552,7 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
 
             <div className="grid grid-cols-2 gap-2.5">
               <NumberStepper
-                label="Reps"
+                label={isQueueMode ? 'Target Reps' : 'Reps'}
                 value={reps}
                 step={1}
                 min={1}
@@ -466,7 +562,7 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
                 onChange={setReps}
               />
               <NumberStepper
-                label="Sets"
+                label={isQueueMode ? 'Working Sets' : 'Sets'}
                 value={sets}
                 step={1}
                 min={1}
@@ -478,34 +574,36 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
             </div>
           </div>
 
-          {/* RIR Pills */}
-          <div>
-            <span className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-              RIR (Optional)
-            </span>
-            <div className="grid grid-cols-4 gap-2">
-              {RIR_OPTIONS.map((opt) => {
-                const selected = rir === opt;
-                return (
-                  <button
-                    key={opt}
-                    type="button"
-                    onClick={() => {
-                      triggerHaptic(10, hapticsEnabled);
-                      setRir((prev) => (prev === opt ? '' : opt));
-                    }}
-                    className={`min-h-[44px] rounded-xl border text-sm font-bold transition active:scale-95 ${
-                      selected
-                        ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-300'
-                        : 'border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    {opt}
-                  </button>
-                );
-              })}
+          {/* RIR Pills (only when logging already-completed sets) */}
+          {!isQueueMode && (
+            <div>
+              <span className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                RIR (Optional)
+              </span>
+              <div className="grid grid-cols-4 gap-2">
+                {RIR_OPTIONS.map((opt) => {
+                  const selected = rir === opt;
+                  return (
+                    <button
+                      key={opt}
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic(10, hapticsEnabled);
+                        setRir((prev) => (prev === opt ? '' : opt));
+                      }}
+                      className={`min-h-[44px] rounded-xl border text-sm font-bold transition active:scale-95 ${
+                        selected
+                          ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-300'
+                          : 'border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      {opt}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Notes */}
           <div>
@@ -513,34 +611,80 @@ export const AddExerciseSheet: React.FC<AddExerciseSheetProps> = ({
               htmlFor="add-notes"
               className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-zinc-400"
             >
-              Notes (Optional)
+              {isQueueMode ? 'Queue Note / Setup Cue (Optional)' : 'Notes (Optional)'}
             </label>
             <input
               id="add-notes"
               type="text"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder="e.g. Drop set, slow eccentric..."
+              placeholder={
+                isQueueMode
+                  ? 'e.g. Seat 4, pause at bottom...'
+                  : 'e.g. Drop set, slow eccentric...'
+              }
               maxLength={140}
               className="min-h-[46px] w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 text-sm text-white placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
             />
           </div>
 
-          {/* Submit */}
-          <button
-            type="submit"
-            disabled={!query.trim()}
-            className="flex min-h-[54px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-base font-extrabold text-zinc-950 shadow-md shadow-emerald-500/20 transition hover:bg-emerald-400 active:scale-[0.98] disabled:bg-zinc-800 disabled:text-zinc-500 disabled:shadow-none"
-          >
-            <Check className="h-5 w-5" strokeWidth={3} />
-            <span>
-              {editingEntry
-                ? 'Save Changes'
-                : isTodaySelected
-                  ? 'Log Exercise'
-                  : `Log Exercise (${date})`}
-            </span>
-          </button>
+          {/* Submit Actions */}
+          <div className="space-y-2 pt-0.5">
+            <button
+              type="submit"
+              disabled={!query.trim()}
+              className="flex min-h-[54px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-base font-extrabold text-zinc-950 shadow-md shadow-emerald-500/20 transition hover:bg-emerald-400 active:scale-[0.98] disabled:bg-zinc-800 disabled:text-zinc-500 disabled:shadow-none"
+            >
+              {editingEntry ? (
+                <>
+                  <Check className="h-5 w-5" strokeWidth={3} />
+                  <span>Save Changes</span>
+                </>
+              ) : isQueueMode ? (
+                <>
+                  <ListPlus className="h-5 w-5" strokeWidth={2.8} />
+                  <span>
+                    Add to Queue ({safeSets} × {safeReps})
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Check className="h-5 w-5" strokeWidth={3} />
+                  <span>
+                    {isTodaySelected
+                      ? `Instant Log ${safeSets} ${safeSets === 1 ? 'Set' : 'Sets'} to Sheet`
+                      : `Log Exercise (${date})`}
+                  </span>
+                </>
+              )}
+            </button>
+
+            {!editingEntry && isQueueMode && (
+              <button
+                type="button"
+                disabled={!query.trim()}
+                onClick={submitInstantLog}
+                className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-zinc-800/90 px-4 text-xs font-extrabold text-zinc-200 transition hover:bg-zinc-800 active:scale-[0.98] disabled:opacity-45"
+              >
+                <CheckCheck className="h-4 w-4 text-emerald-400" />
+                <span>
+                  Instant Log All {safeSets} {safeSets === 1 ? 'Set' : 'Sets'} to Sheet
+                </span>
+              </button>
+            )}
+
+            {!editingEntry && !isQueueMode && onQueueExercise && (
+              <button
+                type="button"
+                disabled={!query.trim()}
+                onClick={submitToQueue}
+                className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-zinc-800/90 px-4 text-xs font-extrabold text-zinc-200 transition hover:bg-zinc-800 active:scale-[0.98] disabled:opacity-45"
+              >
+                <ListPlus className="h-4 w-4 text-emerald-400" />
+                <span>Add to Today&apos;s Queue Instead</span>
+              </button>
+            )}
+          </div>
         </form>
       </div>
     </div>
