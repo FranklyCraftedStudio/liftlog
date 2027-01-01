@@ -24,13 +24,16 @@ import {
   buildLatestExerciseTargets,
   buildPayloadsFromCompletedSets,
   calculatePlatesPerSide,
+  computeProgressiveOverloadNudge,
   estimateOneRepMax,
   evaluateExercisePr,
+  getExerciseHistorySessions,
   kgToLb,
   lbToKg,
 } from '../src/utils/pr.ts';
 import { computeStreak } from '../src/utils/streak.ts';
-import type { QueueItem, SessionLogEntry } from '../src/types.ts';
+import { calculateAdaptiveTdee, computeStarterTargets } from '../src/utils/tdee.ts';
+import type { DailyNutritionStat, QueueItem, SessionLogEntry, WeightLogEntry } from '../src/types.ts';
 
 describe('Barcode validation, UPC-E expansion & serving gram parsing', () => {
   it('validates Modulo-10 GTIN check digits accurately', () => {
@@ -292,5 +295,103 @@ describe('Date utilities, Workout Streak & Energy Expenditure', () => {
     assert.ok(estimateActivityCalories('Running', 30, 'Moderate', 180) > 350);
     assert.equal(inferMuscleGroup('Seated Leg Curl'), 'Hamstrings');
     assert.equal(inferMuscleGroup('Face-Away Bayesian Curl'), 'Biceps');
+  });
+});
+
+describe('Adaptive TDEE, Onboarding Targets & Progressive Overload', () => {
+  it('calculates Adaptive TDEE accurately from weight loss trend and daily intake', () => {
+    // Eating 2000 kcal/day for 14 days while losing 2.0 lb (~1 lb/wk = 500 kcal/day deficit) => ~2500 kcal TDEE
+    const dailyNutrition: DailyNutritionStat[] = [];
+    const weightLog: WeightLogEntry[] = [];
+    for (let i = 13; i >= 0; i--) {
+      const d = shiftIsoDate('2026-12-31', -i);
+      dailyNutrition.push({
+        date: d,
+        calories: 2000,
+        protein: 165,
+        carbs: 180,
+        fat: 65,
+        meals: 3,
+      });
+      // Linear drop from 190.0 down to 188.0 over 13 days
+      const wt = round1(190.0 - ((13 - i) / 13) * 2.0);
+      weightLog.push({
+        date: d,
+        weight: wt,
+        loggedAt: `${d}T07:00:00.000Z`,
+        status: 'synced',
+      });
+    }
+
+    const res = calculateAdaptiveTdee({
+      dailyNutrition,
+      weightLog,
+      windowDays: 14,
+      todayIso: '2026-12-31',
+    });
+    assert.ok(res);
+    assert.equal(res.confidence, 'high');
+    assert.equal(res.avgDailyCalories, 2000);
+    assert.ok(res.estimatedTdee >= 2350 && res.estimatedTdee <= 2650);
+    assert.ok(res.weeklyWeightChangeLb < 0);
+    assert.ok(res.recommendedCalories.cut < res.recommendedCalories.maintain);
+    assert.ok(res.recommendedCalories.bulk > res.recommendedCalories.maintain);
+  });
+
+  it('computes sensible starter targets for cut, maintain, and bulk goals', () => {
+    const cut = computeStarterTargets(180, 'cut');
+    const maint = computeStarterTargets(180, 'maintain');
+    const bulk = computeStarterTargets(180, 'bulk');
+    assert.ok(cut.calorieTarget < maint.calorieTarget);
+    assert.ok(bulk.calorieTarget > maint.calorieTarget);
+    assert.ok(cut.proteinTarget >= 150);
+  });
+
+  it('summarizes exercise history sessions and recommends progressive overload when targets are met', () => {
+    const history: SessionLogEntry[] = [
+      {
+        localId: 's1',
+        loggedAt: '2026-12-29T16:00:00.000Z',
+        status: 'synced',
+        payload: {
+          queueId: '',
+          date: '2026-12-29',
+          muscleGroup: 'Chest',
+          exercise: 'Dumbbell Chest Press',
+          sets: 3,
+          reps: 10,
+          weight: 70,
+          rir: '2',
+          notes: '',
+        },
+      },
+      {
+        localId: 's0',
+        loggedAt: '2026-12-22T16:00:00.000Z',
+        status: 'synced',
+        payload: {
+          queueId: '',
+          date: '2026-12-22',
+          muscleGroup: 'Chest',
+          exercise: 'Dumbbell Chest Press',
+          sets: 3,
+          reps: 9,
+          weight: 65,
+          rir: '1',
+          notes: '',
+        },
+      },
+    ];
+
+    const sessions = getExerciseHistorySessions(history, 'Dumbbell Chest Press', 5);
+    assert.equal(sessions.length, 2);
+    assert.equal(sessions[0].date, '2026-12-29');
+
+    const nudge = computeProgressiveOverloadNudge(
+      { sets: 3, reps: 10, weight: 70 },
+      sessions
+    );
+    assert.ok(nudge);
+    assert.equal(nudge.suggestedWeightLb, 72.5);
   });
 });

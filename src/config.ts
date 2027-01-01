@@ -50,6 +50,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   defaultRestSeconds: DEFAULT_REST_SECONDS,
   soundEnabled: true,
   hapticsEnabled: true,
+  showMedicationTracking: false,
+  fitnessGoal: 'maintain',
+  onboardingCompleted: false,
 };
 
 export const STORAGE_KEYS = {
@@ -120,18 +123,22 @@ export function estimateActivityCalories(
 }
 
 export const MOCK_EXERCISES: string[] = [
-  'Leg Press (Work Gym)',
+  'Leg Press',
   'Pec Fly (Machine)',
-  'Seated Leg Curl (Work Gym)',
-  'Leg Extension (Work Gym)',
+  'Seated Leg Curl',
+  'Leg Extension',
   'Back Extension Machine',
-  'Low Pull (Technogym)',
-  'Overhead Cable Triceps Extension (Work Gym)',
-  'Lateral Raises (Work Gym)',
+  'Seated Cable Row',
+  'Overhead Cable Triceps Extension',
+  'Lateral Raises',
   'Dumbbell Chest Press',
   'Dumbbell Back Row',
-  'Face-Away Bayesian Curl (Dual Cable — Work Gym)',
-  'Lat Pulldown (Work Gym)',
+  'Cable Bicep Curl',
+  'Lat Pulldown',
+  'Incline Dumbbell Press',
+  'Romanian Deadlift',
+  'Overhead Shoulder Press',
+  'Standing Calf Raise',
 ];
 
 export const BUILTIN_WORKOUT_TEMPLATES: WorkoutTemplate[] = [
@@ -144,10 +151,10 @@ export const BUILTIN_WORKOUT_TEMPLATES: WorkoutTemplate[] = [
       { muscleGroup: 'Chest', exercise: 'Dumbbell Chest Press', sets: 3, reps: 8, weight: 70 },
       { muscleGroup: 'Chest', exercise: 'Pec Fly (Machine)', sets: 3, reps: 12, weight: 130 },
       { muscleGroup: 'Shoulders', exercise: 'Overhead Shoulder Press', sets: 3, reps: 8, weight: 95 },
-      { muscleGroup: 'Shoulders', exercise: 'Lateral Raises (Work Gym)', sets: 3, reps: 15, weight: 25 },
+      { muscleGroup: 'Shoulders', exercise: 'Lateral Raises', sets: 3, reps: 15, weight: 25 },
       {
         muscleGroup: 'Triceps',
-        exercise: 'Overhead Cable Triceps Extension (Work Gym)',
+        exercise: 'Overhead Cable Triceps Extension',
         sets: 3,
         reps: 12,
         weight: 55,
@@ -160,13 +167,13 @@ export const BUILTIN_WORKOUT_TEMPLATES: WorkoutTemplate[] = [
     isBuiltIn: true,
     createdAt: '2026-01-01T00:00:00.000Z',
     items: [
-      { muscleGroup: 'Back', exercise: 'Lat Pulldown (Work Gym)', sets: 3, reps: 10, weight: 140 },
-      { muscleGroup: 'Back', exercise: 'Low Pull (Technogym)', sets: 3, reps: 10, weight: 140 },
+      { muscleGroup: 'Back', exercise: 'Lat Pulldown', sets: 3, reps: 10, weight: 140 },
+      { muscleGroup: 'Back', exercise: 'Seated Cable Row', sets: 3, reps: 10, weight: 140 },
       { muscleGroup: 'Back', exercise: 'Dumbbell Back Row', sets: 3, reps: 10, weight: 65 },
       { muscleGroup: 'Shoulders', exercise: 'Cable Face Pull', sets: 3, reps: 15, weight: 50 },
       {
         muscleGroup: 'Biceps',
-        exercise: 'Face-Away Bayesian Curl (Dual Cable — Work Gym)',
+        exercise: 'Cable Bicep Curl',
         sets: 3,
         reps: 12,
         weight: 30,
@@ -179,9 +186,9 @@ export const BUILTIN_WORKOUT_TEMPLATES: WorkoutTemplate[] = [
     isBuiltIn: true,
     createdAt: '2026-01-01T00:00:00.000Z',
     items: [
-      { muscleGroup: 'Quads', exercise: 'Leg Press (Work Gym)', sets: 3, reps: 10, weight: 270 },
-      { muscleGroup: 'Hamstrings', exercise: 'Seated Leg Curl (Work Gym)', sets: 3, reps: 12, weight: 120 },
-      { muscleGroup: 'Quads', exercise: 'Leg Extension (Work Gym)', sets: 3, reps: 12, weight: 130 },
+      { muscleGroup: 'Quads', exercise: 'Leg Press', sets: 3, reps: 10, weight: 270 },
+      { muscleGroup: 'Hamstrings', exercise: 'Seated Leg Curl', sets: 3, reps: 12, weight: 120 },
+      { muscleGroup: 'Quads', exercise: 'Leg Extension', sets: 3, reps: 12, weight: 130 },
       { muscleGroup: 'Back', exercise: 'Back Extension Machine', sets: 3, reps: 12, weight: 150 },
       { muscleGroup: 'Calves', exercise: 'Standing Calf Raise', sets: 3, reps: 15, weight: 135 },
     ],
@@ -193,11 +200,11 @@ export const BUILTIN_WORKOUT_TEMPLATES: WorkoutTemplate[] = [
     createdAt: '2026-01-01T00:00:00.000Z',
     items: [
       { muscleGroup: 'Chest', exercise: 'Dumbbell Chest Press', sets: 3, reps: 10, weight: 70 },
-      { muscleGroup: 'Back', exercise: 'Lat Pulldown (Work Gym)', sets: 3, reps: 10, weight: 140 },
-      { muscleGroup: 'Back', exercise: 'Low Pull (Technogym)', sets: 3, reps: 10, weight: 140 },
-      { muscleGroup: 'Shoulders', exercise: 'Lateral Raises (Work Gym)', sets: 3, reps: 15, weight: 25 },
-      { muscleGroup: 'Triceps', exercise: 'Overhead Cable Triceps Extension (Work Gym)', sets: 3, reps: 12, weight: 55 },
-      { muscleGroup: 'Biceps', exercise: 'Face-Away Bayesian Curl (Dual Cable — Work Gym)', sets: 3, reps: 12, weight: 30 },
+      { muscleGroup: 'Back', exercise: 'Lat Pulldown', sets: 3, reps: 10, weight: 140 },
+      { muscleGroup: 'Back', exercise: 'Seated Cable Row', sets: 3, reps: 10, weight: 140 },
+      { muscleGroup: 'Shoulders', exercise: 'Lateral Raises', sets: 3, reps: 15, weight: 25 },
+      { muscleGroup: 'Triceps', exercise: 'Overhead Cable Triceps Extension', sets: 3, reps: 12, weight: 55 },
+      { muscleGroup: 'Biceps', exercise: 'Cable Bicep Curl', sets: 3, reps: 12, weight: 30 },
     ],
   },
 ];

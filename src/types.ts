@@ -10,6 +10,7 @@ export interface QueueItem {
   reps: number;
   weight: number;
   notes?: string;
+  supersetGroup?: string;
 }
 
 export interface CompletedSetRecord {
@@ -216,6 +217,22 @@ export type MealCategory = 'Breakfast' | 'Lunch' | 'Dinner' | 'Snack';
 
 export type NutritionSource = 'photo' | 'text' | 'barcode' | 'manual' | 'saved';
 
+export interface SavedMealIngredient {
+  id: string;
+  name: string;
+  barcode?: string;
+  scaleUnit: 'servings' | 'grams';
+  servingsCount: number;
+  gramsCount: number;
+  calories: number;
+  protein: number;
+  carbs: number;
+  fat: number;
+  servingLabel: string;
+  approxGrams: number;
+  product?: BarcodeProduct;
+}
+
 export interface SavedMeal {
   id: string;
   name: string;
@@ -226,6 +243,7 @@ export interface SavedMeal {
   fat: number;
   servingLabel: string;
   notes: string;
+  ingredients?: SavedMealIngredient[];
   createdAt: string;
   lastUsedAt?: string;
   useCount: number;
@@ -477,6 +495,8 @@ export interface AiNutritionEstimate {
 
 /* ==================== App Settings & Navigation ==================== */
 
+export type FitnessGoal = 'cut' | 'maintain' | 'bulk';
+
 export interface AppSettings {
   apiUrl: string;
   apiSecret?: string;
@@ -488,6 +508,9 @@ export interface AppSettings {
   defaultRestSeconds: number;
   soundEnabled: boolean;
   hapticsEnabled: boolean;
+  showMedicationTracking?: boolean;
+  fitnessGoal?: FitnessGoal;
+  onboardingCompleted?: boolean;
 }
 
 export interface ToastMessage {

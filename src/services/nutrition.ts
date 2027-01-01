@@ -1633,3 +1633,194 @@ export async function extractNutritionLabelFromPhoto(
 
   throw lastErr ?? new Error('Could not read Nutrition Facts label from photo.');
 }
+
+function readUsdaFoodNutrientsMap(nutrients: UsdaSearchFoodNutrient[] | undefined): {
+  kcal: number;
+  protein: number;
+  carbs: number;
+  fat: number;
+} {
+  let kcal = 0;
+  let protein = 0;
+  let carbs = 0;
+  let fat = 0;
+  if (!Array.isArray(nutrients)) return { kcal, protein, carbs, fat };
+
+  for (const n of nutrients) {
+    if (!hasFiniteNonNeg(n.value)) continue;
+    const val = Number(n.value);
+    const id = Number(n.nutrientId);
+    const num = String(n.nutrientNumber || '');
+    const unit = String(n.unitName || '').toUpperCase();
+
+    if ((id === 1008 || num === '208' || id === 2047 || id === 2048) && unit !== 'KJ') {
+      if (kcal === 0) kcal = val;
+    } else if ((id === 1062 || num === '268') && kcal === 0) {
+      kcal = val / 4.184;
+    } else if (id === 1003 || num === '203') {
+      protein = val;
+    } else if (id === 1005 || num === '205') {
+      carbs = val;
+    } else if (id === 1004 || num === '204') {
+      fat = val;
+    }
+  }
+
+  return { kcal, protein, carbs, fat };
+}
+
+/**
+ * Searches USDA FoodData Central (Foundation, SR Legacy, Survey/FNDDS, Branded) and Open Food Facts
+ * by free-text food name (no barcode or Gemini API key required).
+ */
+export async function searchFoodDatabase(query: string): Promise<BarcodeProduct[]> {
+  const cleanQuery = query.trim();
+  if (cleanQuery.length < 2) return [];
+
+  const usdaKey = (loadSettings().usdaApiKey || '').trim() || 'DEMO_KEY';
+  const results: BarcodeProduct[] = [];
+  const seenKeys = new Set<string>();
+
+  const pushUnique = (prod: BarcodeProduct) => {
+    const k = `${(prod.brand || '').toLowerCase()}|${prod.name.toLowerCase()}`;
+    if (seenKeys.has(k)) return;
+    seenKeys.add(k);
+    results.push(prod);
+  };
+
+  // 1. USDA FoodData Central text search (generic whole foods + branded US foods)
+  try {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 9000);
+    try {
+      const url = `https://api.nal.usda.gov/fdc/v1/foods/search?api_key=${encodeURIComponent(
+        usdaKey
+      )}&query=${encodeURIComponent(cleanQuery)}&pageSize=12&dataType=${encodeURIComponent(
+        'Foundation,SR Legacy,Survey (FNDDS),Branded'
+      )}`;
+      const res = await fetch(url, { signal: controller.signal });
+      if (res.ok) {
+        const data = (await res.json()) as { foods?: UsdaSearchFoodItem[] };
+        const foods = Array.isArray(data.foods) ? data.foods : [];
+        for (const item of foods) {
+          if (!item.description || countUsdaMacroFields(item.foodNutrients) === 0) continue;
+          const nutr = readUsdaFoodNutrientsMap(item.foodNutrients);
+          if (nutr.kcal === 0 && nutr.protein === 0 && nutr.carbs === 0 && nutr.fat === 0) continue;
+
+          const { name, brand } = formatUsdaProductName(
+            item.description,
+            item.brandName || item.brandOwner
+          );
+          const rawServing = toNum(item.servingSize);
+          const servingGrams = rawServing > 0 ? round1(rawServing) : 100;
+          const factor = servingGrams / 100;
+          const per100g = {
+            calories: round1(nutr.kcal),
+            protein: round1(nutr.protein),
+            carbs: round1(nutr.carbs),
+            fat: round1(nutr.fat),
+          };
+          const perServing = {
+            calories: snapUsdaServingCalories(nutr.kcal * factor, nutr.kcal, factor),
+            protein: snapUsdaServingMacro(nutr.protein * factor, nutr.protein, factor),
+            carbs: snapUsdaServingMacro(nutr.carbs * factor, nutr.carbs, factor),
+            fat: snapUsdaServingMacro(nutr.fat * factor, nutr.fat, factor),
+          };
+
+          const servingSizeLabel = formatUsdaServingLabel(
+            item.householdServingFullText,
+            servingGrams,
+            item.servingSizeUnit
+          );
+
+          pushUnique({
+            barcode: item.gtinUpc?.replace(/\D/g, '') || `usda-${item.fdcId}`,
+            name,
+            brand,
+            servingSizeLabel,
+            servingGrams,
+            per100g,
+            perServing,
+            dataSource: 'usda',
+            missingNutrition: false,
+          });
+        }
+      }
+    } finally {
+      window.clearTimeout(timeout);
+    }
+  } catch {
+    // Continue to Open Food Facts fallback
+  }
+
+  // 2. Open Food Facts search fallback if USDA returned < 5 matches or was rate-limited
+  if (results.length < 5) {
+    try {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 8000);
+      try {
+        const offUrl = `https://world.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(
+          cleanQuery
+        )}&search_simple=1&action=process&json=1&page_size=8&fields=code,product_name,product_name_en,brands,serving_size,serving_quantity,nutriments`;
+        const res = await fetch(offUrl, { signal: controller.signal });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            products?: Array<{
+              code?: string;
+              product_name?: string;
+              product_name_en?: string;
+              brands?: string;
+              serving_size?: string;
+              serving_quantity?: number | string;
+              nutriments?: Record<string, unknown>;
+            }>;
+          };
+          for (const p of data.products ?? []) {
+            const rawName = (p.product_name_en || p.product_name || '').trim();
+            if (!rawName || !p.nutriments) continue;
+            const kcal100 = toNum(p.nutriments['energy-kcal_100g'] ?? p.nutriments['energy-kcal']);
+            const pro100 = toNum(p.nutriments['proteins_100g'] ?? p.nutriments['proteins']);
+            const carb100 = toNum(
+              p.nutriments['carbohydrates_100g'] ?? p.nutriments['carbohydrates']
+            );
+            const fat100 = toNum(p.nutriments['fat_100g'] ?? p.nutriments['fat']);
+            if (kcal100 === 0 && pro100 === 0 && carb100 === 0 && fat100 === 0) continue;
+
+            const parsedServ = toNum(p.serving_quantity);
+            const labelGrams = p.serving_size ? parseServingGramsFromLabel(p.serving_size) : null;
+            const servingGrams = parsedServ > 0 ? round1(parsedServ) : (labelGrams ?? 100);
+            const factor = servingGrams / 100;
+
+            pushUnique({
+              barcode: (p.code || '').replace(/\D/g, '') || `off-${results.length + 1}`,
+              name: rawName,
+              brand: (p.brands || '').trim() || undefined,
+              servingSizeLabel: (p.serving_size || '').trim() || `${servingGrams} g`,
+              servingGrams,
+              per100g: {
+                calories: round1(kcal100),
+                protein: round1(pro100),
+                carbs: round1(carb100),
+                fat: round1(fat100),
+              },
+              perServing: {
+                calories: Math.round(kcal100 * factor),
+                protein: round1(pro100 * factor),
+                carbs: round1(carb100 * factor),
+                fat: round1(fat100 * factor),
+              },
+              dataSource: 'openfoodfacts',
+              missingNutrition: false,
+            });
+          }
+        }
+      } finally {
+        window.clearTimeout(timeout);
+      }
+    } catch {
+      // Ignore OFF search error
+    }
+  }
+
+  return results.slice(0, 12);
+}

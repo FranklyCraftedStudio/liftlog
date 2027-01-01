@@ -1,13 +1,20 @@
 import React, { useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Award,
   Check,
   CheckCheck,
+  ChevronDown,
+  ChevronUp,
   Disc,
   Flame,
+  History,
+  Link2,
   MessageSquarePlus,
   RotateCcw,
   StickyNote,
+  TrendingUp,
   X,
 } from 'lucide-react';
 import { getMuscleBadgeStyle, RIR_OPTIONS } from '../config';
@@ -20,10 +27,12 @@ import type {
 } from '../types';
 import {
   buildPayloadsFromCompletedSets,
+  computeProgressiveOverloadNudge,
   evaluateExercisePr,
   formatWeightDelta,
   kgToLb,
   lbToKg,
+  type ExerciseHistorySession,
   type ExercisePrRecord,
 } from '../utils/pr';
 import { NumberStepper } from './NumberStepper';
@@ -34,6 +43,12 @@ import { triggerHaptic } from '../utils/feedback';
 
 interface QueueCardProps {
   item: QueueItem;
+  index?: number;
+  totalCount?: number;
+  supersetBadge?: string;
+  isSupersetFirst?: boolean;
+  supersetPartnerName?: string;
+  recentHistory?: ExerciseHistorySession[];
   draft?: QueueCardDraft;
   prRecord?: ExercisePrRecord;
   preferredUnit?: WeightUnit;
@@ -42,13 +57,26 @@ interface QueueCardProps {
   onDraftChange: (itemId: string, nextDraft: QueueCardDraft | null) => void;
   onChangeUnitPref?: (exerciseName: string, unit: WeightUnit) => void;
   onOpenPlateCalc?: (weight: number, unit: WeightUnit, onApply: (wt: number, u: WeightUnit) => void) => void;
-  onStartSetRest?: (exerciseName: string, setNumber: number, totalSets: number) => void;
+  onStartSetRest?: (
+    exerciseName: string,
+    setNumber: number,
+    totalSets: number,
+    options?: { skipRestTimer?: boolean; supersetNextExercise?: string }
+  ) => void;
+  onMoveItem?: (queueItemId: string, direction: 'up' | 'down') => void;
+  onToggleSupersetWithNext?: (queueItemId: string) => void;
   onRemoveItem?: (queueItemId: string) => void;
   onLogSets: (payloads: LogSetPayload[], queueItemId: string) => void;
 }
 
 export const QueueCard: React.FC<QueueCardProps> = ({
   item,
+  index = 0,
+  totalCount = 1,
+  supersetBadge,
+  isSupersetFirst = false,
+  supersetPartnerName,
+  recentHistory = [],
   draft,
   prRecord,
   preferredUnit = 'lb',
@@ -58,6 +86,8 @@ export const QueueCard: React.FC<QueueCardProps> = ({
   onChangeUnitPref,
   onOpenPlateCalc,
   onStartSetRest,
+  onMoveItem,
+  onToggleSupersetWithNext,
   onRemoveItem,
   onLogSets,
 }) => {
@@ -74,6 +104,9 @@ export const QueueCard: React.FC<QueueCardProps> = ({
   const [nextIsWarmup, setNextIsWarmup] = useState<boolean>(false);
   const [editingSetIdx, setEditingSetIdx] = useState<number | null>(null);
   const [confirmRemove, setConfirmRemove] = useState<boolean>(false);
+  const [showHistory, setShowHistory] = useState<boolean>(false);
+
+  const overloadNudge = computeProgressiveOverloadNudge(item, recentHistory);
 
   const persistDraft = (patch: Partial<QueueCardDraft>) => {
     onDraftChange(item.id, {
@@ -146,7 +179,10 @@ export const QueueCard: React.FC<QueueCardProps> = ({
       onStartSetRest?.(
         item.exercise,
         thisSet.isWarmup ? nextWorkingDone : nextWorkingDone,
-        totalTargetSets
+        totalTargetSets,
+        isSupersetFirst && !thisSet.isWarmup && supersetPartnerName
+          ? { skipRestTimer: true, supersetNextExercise: supersetPartnerName }
+          : undefined
       );
       return;
     }
@@ -181,11 +217,21 @@ export const QueueCard: React.FC<QueueCardProps> = ({
   };
 
   return (
-    <article className="rounded-2xl border border-zinc-800/90 bg-zinc-900/95 p-4 shadow-lg shadow-black/30">
-      {/* Header: Exercise title + muscle pill + queued target + PR callouts */}
+    <article
+      className={`rounded-2xl border bg-zinc-900/95 p-4 shadow-lg shadow-black/30 ${
+        supersetBadge ? 'border-sky-500/45' : 'border-zinc-800/90'
+      }`}
+    >
+      {/* Header: Exercise title + muscle pill + superset badge + queued target + PR callouts */}
       <div className="mb-3.5">
         <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {supersetBadge && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-sky-400/50 bg-sky-500/20 px-2 py-0.5 text-[10px] font-extrabold text-sky-300">
+                <Link2 className="h-2.5 w-2.5" />
+                <span>{supersetBadge}</span>
+              </span>
+            )}
             <span
               className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tracking-wide ${getMuscleBadgeStyle(
                 item.muscleGroup
@@ -225,11 +271,36 @@ export const QueueCard: React.FC<QueueCardProps> = ({
         </div>
 
         <div className="flex items-start justify-between gap-2">
-          <h2 className="text-[18px] font-bold leading-snug tracking-tight text-white">
-            {item.exercise}
-          </h2>
+          <button
+            type="button"
+            onClick={() => {
+              if (recentHistory.length > 0) {
+                triggerHaptic(6, hapticsEnabled);
+                setShowHistory((v) => !v);
+              }
+            }}
+            className="group min-w-0 flex-1 text-left"
+            title={
+              recentHistory.length > 0
+                ? 'Tap to view last 5 sessions & 1RM trend'
+                : undefined
+            }
+          >
+            <h2 className="inline-flex items-center gap-1.5 text-[18px] font-bold leading-snug tracking-tight text-white group-hover:text-emerald-200">
+              <span className="truncate">{item.exercise}</span>
+              {recentHistory.length > 0 && (
+                <span className="inline-flex shrink-0 items-center text-zinc-500">
+                  {showHistory ? (
+                    <ChevronUp className="h-4 w-4 text-emerald-400" />
+                  ) : (
+                    <ChevronDown className="h-4 w-4" />
+                  )}
+                </span>
+              )}
+            </h2>
+          </button>
 
-          {/* Unit Toggle + Plate Calculator + Remove Quick Pills */}
+          {/* Unit Toggle + Plate Calculator + Reorder + Superset + Remove Quick Pills */}
           <div className="flex shrink-0 items-center gap-1">
             {confirmRemove && onRemoveItem ? (
               <>
@@ -253,6 +324,62 @@ export const QueueCard: React.FC<QueueCardProps> = ({
               </>
             ) : (
               <>
+                {onMoveItem && totalCount > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={index === 0}
+                      onClick={() => {
+                        triggerHaptic(6, hapticsEnabled);
+                        onMoveItem(item.id, 'up');
+                      }}
+                      aria-label={`Move ${item.exercise} up`}
+                      title="Move up"
+                      className="flex h-6 w-6 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-400 transition hover:text-white active:scale-95 disabled:opacity-25"
+                    >
+                      <ArrowUp className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={index >= totalCount - 1}
+                      onClick={() => {
+                        triggerHaptic(6, hapticsEnabled);
+                        onMoveItem(item.id, 'down');
+                      }}
+                      aria-label={`Move ${item.exercise} down`}
+                      title="Move down"
+                      className="flex h-6 w-6 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-400 transition hover:text-white active:scale-95 disabled:opacity-25"
+                    >
+                      <ArrowDown className="h-3 w-3" />
+                    </button>
+                  </>
+                )}
+                {onToggleSupersetWithNext && index < totalCount - 1 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic(8, hapticsEnabled);
+                      onToggleSupersetWithNext(item.id);
+                    }}
+                    aria-label={
+                      isSupersetFirst
+                        ? `Unlink superset for ${item.exercise}`
+                        : `Link ${item.exercise} as superset with next exercise`
+                    }
+                    title={
+                      isSupersetFirst
+                        ? 'Unlink superset'
+                        : 'Link as Superset (A1/A2) with next card'
+                    }
+                    className={`flex h-6 w-6 items-center justify-center rounded-lg border transition active:scale-95 ${
+                      isSupersetFirst
+                        ? 'border-sky-400/60 bg-sky-500/20 text-sky-300'
+                        : 'border-zinc-800 bg-zinc-950 text-zinc-500 hover:border-sky-500/40 hover:text-sky-300'
+                    }`}
+                  >
+                    <Link2 className="h-3 w-3" />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleSwitchUnit}
@@ -296,6 +423,105 @@ export const QueueCard: React.FC<QueueCardProps> = ({
             )}
           </div>
         </div>
+
+        {/* Progressive Overload Nudge Pill */}
+        {overloadNudge && completedSets.length === 0 && (
+          <div className="mt-2 flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5">
+            <span className="flex min-w-0 items-center gap-1.5 text-[11px] font-bold text-emerald-300">
+              <TrendingUp className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{overloadNudge.label}</span>
+            </span>
+            {overloadNudge.suggestedWeightLb &&
+              Math.abs(currentWeightLb - overloadNudge.suggestedWeightLb) > 0.2 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic(10, hapticsEnabled);
+                    const nextWt =
+                      unit === 'kg'
+                        ? lbToKg(overloadNudge.suggestedWeightLb!)
+                        : overloadNudge.suggestedWeightLb!;
+                    persistDraft({ weight: nextWt });
+                  }}
+                  className="shrink-0 rounded-lg bg-emerald-500 px-2 py-0.5 text-[10px] font-extrabold text-zinc-950 transition active:scale-95"
+                >
+                  Apply
+                </button>
+              )}
+          </div>
+        )}
+
+        {/* Collapsible Mini History + 1RM Sparkline */}
+        {showHistory && recentHistory.length > 0 && (
+          <div className="mt-2 space-y-2 rounded-xl border border-zinc-800 bg-zinc-950/90 p-2.5">
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider text-zinc-400">
+                <History className="h-3 w-3 text-emerald-400" />
+                <span>Last {recentHistory.length} Sessions</span>
+              </span>
+              {recentHistory.length >= 2 && (
+                <span className="text-[10px] font-bold tabular-nums text-sky-300">
+                  Est 1RM: {recentHistory[0].est1Rm} lb
+                </span>
+              )}
+            </div>
+
+            {recentHistory.length >= 2 && (() => {
+              const chrono = [...recentHistory].reverse();
+              const vals = chrono.map((s) => s.est1Rm);
+              const minV = Math.min(...vals) - 5;
+              const maxV = Math.max(...vals) + 5;
+              const span = Math.max(10, maxV - minV);
+              const path = chrono
+                .map((s, i) => {
+                  const x = 6 + (i / (chrono.length - 1)) * 228;
+                  const y = 30 - ((s.est1Rm - minV) / span) * 24;
+                  return `${i === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`;
+                })
+                .join(' ');
+              return (
+                <svg viewBox="0 0 240 34" className="h-8 w-full overflow-visible">
+                  <path
+                    d={path}
+                    fill="none"
+                    stroke="#38bdf8"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  {chrono.map((s, i) => {
+                    const x = 6 + (i / (chrono.length - 1)) * 228;
+                    const y = 30 - ((s.est1Rm - minV) / span) * 24;
+                    return (
+                      <circle
+                        key={s.date}
+                        cx={x}
+                        cy={y}
+                        r={i === chrono.length - 1 ? 3 : 2}
+                        fill={i === chrono.length - 1 ? '#10b981' : '#38bdf8'}
+                      />
+                    );
+                  })}
+                </svg>
+              );
+            })()}
+
+            <div className="space-y-1">
+              {recentHistory.map((h) => (
+                <div
+                  key={h.date}
+                  className="flex items-center justify-between text-[11px] tabular-nums"
+                >
+                  <span className="text-zinc-500">{h.date}</span>
+                  <span className="font-bold text-zinc-200">
+                    {h.sets}×{h.topReps} @ {h.topWeight} lb
+                    {h.rir ? <span className="ml-1 text-emerald-400">RIR {h.rir}</span> : null}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {item.notes && !showNoteInput && (
           <p className="mt-1.5 flex items-start gap-1.5 text-xs leading-relaxed text-zinc-400">

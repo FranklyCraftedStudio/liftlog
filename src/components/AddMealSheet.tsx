@@ -11,6 +11,7 @@ import {
   Pencil,
   PenLine,
   Plus,
+  Search,
   Sparkles,
   Trash2,
   X,
@@ -22,6 +23,7 @@ import {
   estimateNutritionFromText,
   lookupBarcode,
   round1,
+  searchFoodDatabase,
 } from '../services/nutrition';
 import type {
   BarcodeProduct,
@@ -30,6 +32,7 @@ import type {
   NutritionLogPayload,
   NutritionSource,
   SavedMeal,
+  SavedMealIngredient,
 } from '../types';
 import { useModalBackHandler } from '../utils/backStack';
 import { triggerHaptic } from '../utils/feedback';
@@ -42,7 +45,7 @@ const LazyBarcodeScannerModal = React.lazy(() =>
 
 const SAVED_MULTIPLIERS = [0.5, 1, 1.5, 2] as const;
 
-export type AddMealInitialMode = 'photo' | 'text' | 'barcode' | 'manual' | 'saved';
+export type AddMealInitialMode = 'photo' | 'text' | 'barcode' | 'search' | 'manual' | 'saved';
 
 interface AddMealSheetProps {
   open: boolean;
@@ -119,9 +122,12 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
   // Describe Meal AI state
   const [mealDescription, setMealDescription] = useState('');
 
-  // Barcode scan -> Portion Popup -> Meal Items List state
+  // Barcode scan & Database Search -> Portion Popup -> Multi-Item Meal Builder state
   const [showScanner, setShowScanner] = useState(false);
   const [barcodeInput, setBarcodeInput] = useState('');
+  const [dbSearchQuery, setDbSearchQuery] = useState('');
+  const [dbSearchResults, setDbSearchResults] = useState<BarcodeProduct[]>([]);
+  const [isSearchingDb, setIsSearchingDb] = useState(false);
   const [scannedList, setScannedList] = useState<ScannedMealItem[]>([]);
   const [portionPrompt, setPortionPrompt] = useState<ActivePortionPrompt | null>(null);
   const [hasCustomListLabel, setHasCustomListLabel] = useState(false);
@@ -134,7 +140,9 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
   const [fat, setFat] = useState<number>(0);
   const [servingLabel, setServingLabel] = useState('1 serving');
   const [notes, setNotes] = useState('');
-  const [source, setSource] = useState<NutritionSource>(initialMode);
+  const [source, setSource] = useState<NutritionSource>(
+    initialMode === 'search' ? 'barcode' : initialMode
+  );
   const [confidence, setConfidence] = useState<'high' | 'medium' | 'low' | null>(null);
 
   const [isBusy, setIsBusy] = useState(false);
@@ -279,6 +287,8 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
       setPhotoHint('');
       setMealDescription('');
       setBarcodeInput('');
+      setDbSearchQuery('');
+      setDbSearchResults([]);
 
       if (editingEntry) {
         const p = editingEntry.payload;
@@ -308,7 +318,13 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
         setHasCustomListLabel(false);
         setConfidence(null);
         setMode(initialMode);
-        setSource(initialMode === 'saved' ? 'saved' : initialMode);
+        setSource(
+          initialMode === 'saved'
+            ? 'saved'
+            : initialMode === 'search'
+              ? 'barcode'
+              : initialMode
+        );
         setMeal(getDefaultMealByHour());
         setShowScanner(initialMode === 'barcode');
       }
@@ -553,8 +569,93 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
     setPortionPrompt(null);
     setHasCustomListLabel(false);
     setBarcodeInput('');
+    setDbSearchQuery('');
+    setDbSearchResults([]);
     setConfidence(null);
     setSaveToMemory(false);
+  };
+
+  const handleDbSearch = async () => {
+    const q = dbSearchQuery.trim();
+    if (q.length < 2) return;
+    setErrorMsg(null);
+    setIsSearchingDb(true);
+    try {
+      const hits = await searchFoodDatabase(q);
+      setDbSearchResults(hits);
+      if (hits.length === 0) {
+        setErrorMsg(`No database matches for "${q}". Try simpler words or Describe / Manual.`);
+      }
+    } catch {
+      setErrorMsg('Could not search food database — check connection.');
+    } finally {
+      setIsSearchingDb(false);
+    }
+  };
+
+  const buildIngredientsSnapshot = (): SavedMealIngredient[] | undefined => {
+    if (scannedList.length === 0) return undefined;
+    return scannedList.map((it) => ({
+      id: it.id,
+      name: it.name,
+      barcode: it.barcode,
+      scaleUnit: it.scaleUnit,
+      servingsCount: it.servingsCount,
+      gramsCount: it.gramsCount,
+      calories: it.calories,
+      protein: it.protein,
+      carbs: it.carbs,
+      fat: it.fat,
+      servingLabel: it.servingLabel,
+      approxGrams: it.approxGrams,
+      product: it.product,
+    }));
+  };
+
+  const handleLoadSavedMealIntoBuilder = (saved: SavedMeal) => {
+    if (!saved.ingredients || saved.ingredients.length === 0) return;
+    triggerHaptic(10, hapticsEnabled);
+    const hydrated: ScannedMealItem[] = saved.ingredients.map((ing, idx) => {
+      const fallbackProd: BarcodeProduct = ing.product ?? {
+        barcode: ing.barcode || `saved-ing-${idx}`,
+        name: ing.name,
+        servingSizeLabel: ing.servingLabel,
+        servingGrams: ing.approxGrams > 0 ? ing.approxGrams : 100,
+        perServing: {
+          calories: ing.calories,
+          protein: ing.protein,
+          carbs: ing.carbs,
+          fat: ing.fat,
+        },
+        per100g: {
+          calories: ing.approxGrams > 0 ? round1((ing.calories / ing.approxGrams) * 100) : ing.calories,
+          protein: ing.approxGrams > 0 ? round1((ing.protein / ing.approxGrams) * 100) : ing.protein,
+          carbs: ing.approxGrams > 0 ? round1((ing.carbs / ing.approxGrams) * 100) : ing.carbs,
+          fat: ing.approxGrams > 0 ? round1((ing.fat / ing.approxGrams) * 100) : ing.fat,
+        },
+      };
+      return {
+        id: ing.id || `${Date.now()}-${idx}`,
+        barcode: ing.barcode || fallbackProd.barcode,
+        name: ing.name,
+        product: fallbackProd,
+        scaleUnit: ing.scaleUnit,
+        servingsCount: ing.servingsCount,
+        gramsCount: ing.gramsCount,
+        calories: ing.calories,
+        protein: ing.protein,
+        carbs: ing.carbs,
+        fat: ing.fat,
+        servingLabel: ing.servingLabel,
+        approxGrams: ing.approxGrams,
+      };
+    });
+    setScannedList(hydrated);
+    setMeal(saved.meal);
+    setName(saved.name);
+    setHasCustomListLabel(true);
+    setSaveToMemory(true);
+    setMode('search');
   };
 
   const handleSaveOnly = () => {
@@ -577,6 +678,7 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
       fat: cleanFat,
       servingLabel: cleanServing,
       notes: cleanNotes,
+      ingredients: buildIngredientsSnapshot(),
     });
 
     resetTransientFields();
@@ -608,6 +710,7 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
         fat: cleanFat,
         servingLabel: cleanServing,
         notes: cleanNotes,
+        ingredients: buildIngredientsSnapshot(),
       });
     }
 
@@ -638,11 +741,12 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
   };
 
   const modeTabs: Array<{ id: AddMealInitialMode; label: string; icon: React.ReactNode }> = [
-    { id: 'photo', label: 'Photo', icon: <Camera className="h-4 w-4" /> },
-    { id: 'text', label: 'Describe', icon: <Sparkles className="h-4 w-4" /> },
-    { id: 'barcode', label: 'Barcode', icon: <Barcode className="h-4 w-4" /> },
-    { id: 'manual', label: 'Manual', icon: <PenLine className="h-4 w-4" /> },
-    { id: 'saved', label: 'Saved', icon: <Bookmark className="h-4 w-4" /> },
+    { id: 'photo', label: 'Photo', icon: <Camera className="h-3.5 w-3.5" /> },
+    { id: 'text', label: 'Describe', icon: <Sparkles className="h-3.5 w-3.5" /> },
+    { id: 'barcode', label: 'Barcode', icon: <Barcode className="h-3.5 w-3.5" /> },
+    { id: 'search', label: 'Search', icon: <Search className="h-3.5 w-3.5" /> },
+    { id: 'manual', label: 'Manual', icon: <PenLine className="h-3.5 w-3.5" /> },
+    { id: 'saved', label: 'Saved', icon: <Bookmark className="h-3.5 w-3.5" /> },
   ];
 
   const matchedPromptSavedMeal = portionPrompt
@@ -709,7 +813,7 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
             </div>
 
             {/* Mode Switcher */}
-            <div className="mt-3 grid grid-cols-5 gap-1.5">
+            <div className="mt-3 grid grid-cols-6 gap-1">
               {modeTabs.map((t) => {
                 const active = mode === t.id;
                 return (
@@ -729,9 +833,11 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                         if (scannedList.length === 0) {
                           setShowScanner(true);
                         }
+                      } else if (t.id === 'search') {
+                        setSource('barcode');
                       }
                     }}
-                    className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl border text-[11px] font-bold transition active:scale-95 ${
+                    className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl border text-[10px] font-bold transition active:scale-95 ${
                       active
                         ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-300'
                         : 'border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:text-zinc-200'
@@ -815,6 +921,17 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                           </div>
 
                           <div className="flex shrink-0 items-center gap-1.5">
+                            {saved.ingredients && saved.ingredients.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => handleLoadSavedMealIntoBuilder(saved)}
+                                title="Edit individual ingredients in Meal Builder"
+                                className="flex h-10 items-center gap-1 rounded-xl border border-zinc-700 bg-zinc-800 px-2.5 text-[11px] font-bold text-sky-300 transition hover:bg-zinc-700 active:scale-95"
+                              >
+                                <Pencil className="h-3 w-3" />
+                                <span>Tweak</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => onDeleteSavedMeal(saved.id)}
@@ -1130,6 +1247,102 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                   </div>
                 )}
 
+                {/* USDA / Open Food Facts Database Search + Multi-Item Meal Builder */}
+                {mode === 'search' && (
+                  <div className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-950/70 p-3.5">
+                    <div className="flex gap-2">
+                      <div className="relative min-w-0 flex-1">
+                        <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
+                        <input
+                          type="text"
+                          value={dbSearchQuery}
+                          onChange={(e) => setDbSearchQuery(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && dbSearchQuery.trim().length >= 2 && !isSearchingDb) {
+                              e.preventDefault();
+                              void handleDbSearch();
+                            }
+                          }}
+                          placeholder="Search USDA foods (e.g. chicken breast, banana, greek yogurt)"
+                          className="min-h-[46px] w-full rounded-xl border border-zinc-700 bg-zinc-900 pl-9 pr-3 text-sm text-white placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isSearchingDb || dbSearchQuery.trim().length < 2}
+                        onClick={() => void handleDbSearch()}
+                        className="flex min-h-[46px] shrink-0 items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 text-xs font-extrabold text-zinc-950 transition active:scale-95 disabled:opacity-45"
+                      >
+                        {isSearchingDb ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <span>Search</span>
+                        )}
+                      </button>
+                    </div>
+
+                    {dbSearchResults.length > 0 && (
+                      <div className="max-h-56 space-y-1.5 overflow-y-auto pr-0.5">
+                        {dbSearchResults.map((prod, idx) => {
+                          const disp = prod.perServing ?? prod.per100g;
+                          return (
+                            <button
+                              key={`${prod.barcode}-${idx}`}
+                              type="button"
+                              onClick={() => {
+                                triggerHaptic(10, hapticsEnabled);
+                                setPortionPrompt({
+                                  barcode: prod.barcode,
+                                  initialProduct: prod,
+                                  existingItem: null,
+                                });
+                              }}
+                              className="flex w-full items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-900/90 px-3 py-2 text-left transition hover:border-emerald-500/40 active:scale-[0.99]"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5">
+                                  <p className="truncate text-xs font-bold text-white">
+                                    {prod.brand ? `${prod.brand} · ${prod.name}` : prod.name}
+                                  </p>
+                                  <span className="shrink-0 rounded-full border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[9px] font-bold text-sky-300">
+                                    {prod.dataSource === 'usda' ? 'USDA' : 'OFF'}
+                                  </span>
+                                </div>
+                                <p className="mt-0.5 truncate text-[11px] tabular-nums text-zinc-400">
+                                  {prod.servingSizeLabel} · {disp.calories} kcal ·{' '}
+                                  <span className="text-emerald-300">{disp.protein}g P</span> ·{' '}
+                                  {disp.carbs}g C · {disp.fat}g F
+                                </p>
+                              </div>
+                              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-300">
+                                <Plus className="h-4 w-4" strokeWidth={2.8} />
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {dbSearchResults.length === 0 && !isSearchingDb && scannedList.length === 0 && (
+                      <p className="text-center text-xs text-zinc-500">
+                        Free USDA + Open Food Facts search — no barcode or Gemini key needed. Tap
+                        results to add multiple ingredients into one meal.
+                      </p>
+                    )}
+
+                    {scannedList.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowScanner(true)}
+                        className="flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 text-xs font-bold text-emerald-300 transition active:scale-95"
+                      >
+                        <Barcode className="h-4 w-4" />
+                        <span>Also Scan a Barcode into This Meal</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 {/* Barcode One-at-a-Time Meal List Builder */}
                 {mode === 'barcode' && (
                   <div className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-950/70 p-3.5">
@@ -1186,103 +1399,103 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                       </button>
                     </div>
 
-                    {/* Scanned Items List */}
-                    {scannedList.length > 0 ? (
-                      <div className="space-y-2 rounded-xl border border-emerald-500/30 bg-zinc-900/90 p-3">
-                        <div className="flex items-center justify-between">
-                          <span className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">
-                            Scanned Foods ({scannedList.length})
-                          </span>
-                          {scannedList.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={handleClearScannedList}
-                              className="text-[11px] font-bold text-zinc-400 transition hover:text-rose-400"
-                            >
-                              Clear All
-                            </button>
-                          )}
-                        </div>
-
-                        <div className="space-y-1.5">
-                          {scannedList.map((item) => (
-                            <div
-                              key={item.id}
-                              className="flex items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-950/90 p-2.5 transition hover:border-zinc-700"
-                            >
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  triggerHaptic(8, hapticsEnabled);
-                                  setPortionPrompt({
-                                    barcode: item.barcode,
-                                    initialProduct: item.product,
-                                    existingItem: item,
-                                  });
-                                }}
-                                className="min-w-0 flex-1 text-left"
-                              >
-                                <div className="flex items-center gap-1.5">
-                                  <p className="truncate text-xs font-bold text-white">
-                                    {item.name}
-                                  </p>
-                                  {item.product.isCustom ? (
-                                    <span className="shrink-0 rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300">
-                                      Saved
-                                    </span>
-                                  ) : item.product.dataSource === 'usda' ? (
-                                    <span className="shrink-0 rounded-full border border-sky-500/35 bg-sky-500/15 px-1.5 py-0.5 text-[9px] font-bold text-sky-300">
-                                      USDA
-                                    </span>
-                                  ) : item.product.dataSource === 'ai_web' ? (
-                                    <span className="shrink-0 rounded-full border border-violet-500/35 bg-violet-500/15 px-1.5 py-0.5 text-[9px] font-bold text-violet-300">
-                                      Web AI
-                                    </span>
-                                  ) : null}
-                                </div>
-
-                                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
-                                  <span className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 font-bold text-emerald-300">
-                                    <Pencil className="h-2.5 w-2.5" />
-                                    <span>
-                                      {item.scaleUnit === 'servings'
-                                        ? `${item.servingsCount} ${
-                                            item.servingsCount === 1 ? 'serving' : 'servings'
-                                          } (≈ ${item.approxGrams} g)`
-                                        : `${item.gramsCount} g`}
-                                    </span>
-                                  </span>
-                                  <span className="font-bold tabular-nums text-zinc-400">
-                                    {item.calories} kcal ·{' '}
-                                    <span className="text-emerald-300">{item.protein}g P</span> ·{' '}
-                                    <span className="text-amber-300">{item.carbs}g C</span> ·{' '}
-                                    <span className="text-sky-300">{item.fat}g F</span>
-                                  </span>
-                                </div>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => handleRemoveScannedItem(item.id)}
-                                aria-label={`Remove ${item.name}`}
-                                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-800 hover:text-rose-400"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                        <p className="text-[11px] text-zinc-500">
-                          Tap any item to adjust Servings / Grams, or scan another food to combine
-                          into one meal.
-                        </p>
-                      </div>
-                    ) : (
+                    {scannedList.length === 0 && (
                       <p className="text-center text-xs text-zinc-500">
-                        Scan items one at a time — set Servings or Grams for each, then label and
-                        log them together as one meal.
+                        Scan items one at a time — set Servings or Grams for each, or mix with
+                        Search foods to build a saved Quick Meal.
                       </p>
                     )}
+                  </div>
+                )}
+
+                {/* Shared Multi-Item Meal Builder List (works across Barcode + Database Search) */}
+                {(mode === 'barcode' || mode === 'search') && scannedList.length > 0 && (
+                  <div className="space-y-2 rounded-2xl border border-emerald-500/30 bg-zinc-900/90 p-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">
+                        Meal Ingredients ({scannedList.length})
+                      </span>
+                      {scannedList.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={handleClearScannedList}
+                          className="text-[11px] font-bold text-zinc-400 transition hover:text-rose-400"
+                        >
+                          Clear All
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="space-y-1.5">
+                      {scannedList.map((item) => (
+                        <div
+                          key={item.id}
+                          className="flex items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-950/90 p-2.5 transition hover:border-zinc-700"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              triggerHaptic(8, hapticsEnabled);
+                              setPortionPrompt({
+                                barcode: item.barcode,
+                                initialProduct: item.product,
+                                existingItem: item,
+                              });
+                            }}
+                            className="min-w-0 flex-1 text-left"
+                          >
+                            <div className="flex items-center gap-1.5">
+                              <p className="truncate text-xs font-bold text-white">{item.name}</p>
+                              {item.product.isCustom ? (
+                                <span className="shrink-0 rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300">
+                                  Saved
+                                </span>
+                              ) : item.product.dataSource === 'usda' ? (
+                                <span className="shrink-0 rounded-full border border-sky-500/35 bg-sky-500/15 px-1.5 py-0.5 text-[9px] font-bold text-sky-300">
+                                  USDA
+                                </span>
+                              ) : item.product.dataSource === 'ai_web' ? (
+                                <span className="shrink-0 rounded-full border border-violet-500/35 bg-violet-500/15 px-1.5 py-0.5 text-[9px] font-bold text-violet-300">
+                                  Web AI
+                                </span>
+                              ) : null}
+                            </div>
+
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+                              <span className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 font-bold text-emerald-300">
+                                <Pencil className="h-2.5 w-2.5" />
+                                <span>
+                                  {item.scaleUnit === 'servings'
+                                    ? `${item.servingsCount} ${
+                                        item.servingsCount === 1 ? 'serving' : 'servings'
+                                      } (≈ ${item.approxGrams} g)`
+                                    : `${item.gramsCount} g`}
+                                </span>
+                              </span>
+                              <span className="font-bold tabular-nums text-zinc-400">
+                                {item.calories} kcal ·{' '}
+                                <span className="text-emerald-300">{item.protein}g P</span> ·{' '}
+                                <span className="text-amber-300">{item.carbs}g C</span> ·{' '}
+                                <span className="text-sky-300">{item.fat}g F</span>
+                              </span>
+                            </div>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveScannedItem(item.id)}
+                            aria-label={`Remove ${item.name}`}
+                            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-800 hover:text-rose-400"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                    <p className="text-[11px] text-zinc-500">
+                      Tap any ingredient to adjust Servings / Grams, or toggle Save to Quick Meals
+                      below to keep this recipe editable forever.
+                    </p>
                   </div>
                 )}
 

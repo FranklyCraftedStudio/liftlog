@@ -9,6 +9,7 @@ import {
   KeyRound,
   Link2,
   Smartphone,
+  Syringe,
   Upload,
   Volume2,
   X,
@@ -65,6 +66,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [defaultRestSeconds, setDefaultRestSeconds] = useState(settings.defaultRestSeconds);
   const [soundEnabled, setSoundEnabled] = useState(settings.soundEnabled);
   const [hapticsEnabled, setHapticsEnabled] = useState(settings.hapticsEnabled);
+  const [showMedicationTracking, setShowMedicationTracking] = useState(
+    Boolean(settings.showMedicationTracking)
+  );
 
   useModalBackHandler(open, onClose);
 
@@ -80,6 +84,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setDefaultRestSeconds(settings.defaultRestSeconds);
       setSoundEnabled(settings.soundEnabled);
       setHapticsEnabled(settings.hapticsEnabled);
+      setShowMedicationTracking(Boolean(settings.showMedicationTracking));
     }
   }, [open, settings]);
 
@@ -103,6 +108,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       defaultRestSeconds,
       soundEnabled,
       hapticsEnabled,
+      showMedicationTracking,
+      fitnessGoal: settings.fitnessGoal,
+      onboardingCompleted: true,
     });
     onClose();
   };
@@ -507,6 +515,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <span
                   className={`h-5 w-5 rounded-full bg-white shadow-xs transition-transform ${
                     hapticsEnabled ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowMedicationTracking((prev) => !prev)}
+              className="flex min-h-[50px] w-full items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950/80 px-3.5 text-left"
+            >
+              <span className="flex items-center gap-2.5 text-sm font-semibold text-zinc-100">
+                <Syringe className="h-4 w-4 text-sky-400" />
+                <span>Show GLP-1 / Medication Stats</span>
+              </span>
+              <span
+                className={`inline-flex h-6 w-11 items-center rounded-full p-0.5 transition ${
+                  showMedicationTracking ? 'bg-emerald-500' : 'bg-zinc-700'
+                }`}
+              >
+                <span
+                  className={`h-5 w-5 rounded-full bg-white shadow-xs transition-transform ${
+                    showMedicationTracking ? 'translate-x-5' : 'translate-x-0'
                   }`}
                 />
               </span>

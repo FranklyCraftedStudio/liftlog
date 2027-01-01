@@ -16,6 +16,7 @@ import {
   PenLine,
   Plus,
   Scale,
+  Search,
   Sparkles,
   Trash2,
   Utensils,
@@ -660,15 +661,6 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
 
         <button
           type="button"
-          onClick={() => onOpenAddMeal('text')}
-          className="flex min-h-[62px] flex-col items-center justify-center gap-1 rounded-2xl border border-zinc-800 bg-zinc-900 px-1 text-zinc-100 transition active:scale-95"
-        >
-          <Sparkles className="h-4 w-4 text-sky-400" />
-          <span className="text-[10px] font-extrabold">Describe</span>
-        </button>
-
-        <button
-          type="button"
           onClick={() => onOpenAddMeal('barcode')}
           className="flex min-h-[62px] flex-col items-center justify-center gap-1 rounded-2xl border border-zinc-800 bg-zinc-900 px-1 text-zinc-100 transition active:scale-95"
         >
@@ -678,11 +670,20 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
 
         <button
           type="button"
-          onClick={() => onOpenAddMeal('manual')}
+          onClick={() => onOpenAddMeal('search')}
           className="flex min-h-[62px] flex-col items-center justify-center gap-1 rounded-2xl border border-zinc-800 bg-zinc-900 px-1 text-zinc-100 transition active:scale-95"
         >
-          <PenLine className="h-4 w-4 text-zinc-400" />
-          <span className="text-[10px] font-extrabold">Manual</span>
+          <Search className="h-4 w-4 text-emerald-400" />
+          <span className="text-[10px] font-extrabold">Search</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onOpenAddMeal('text')}
+          className="flex min-h-[62px] flex-col items-center justify-center gap-1 rounded-2xl border border-zinc-800 bg-zinc-900 px-1 text-zinc-100 transition active:scale-95"
+        >
+          <Sparkles className="h-4 w-4 text-sky-400" />
+          <span className="text-[10px] font-extrabold">Describe</span>
         </button>
 
         <button

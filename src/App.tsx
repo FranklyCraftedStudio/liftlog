@@ -6,6 +6,7 @@ import { BottomNav } from './components/BottomNav';
 import { HeaderBar } from './components/HeaderBar';
 import { MovementSheet } from './components/MovementSheet';
 import { NutritionView } from './components/NutritionView';
+import { OnboardingModal } from './components/OnboardingModal';
 import { PlateCalculatorModal } from './components/PlateCalculatorModal';
 import { QueueCard } from './components/QueueCard';
 import { RestTimerBanner } from './components/RestTimerBanner';
@@ -14,6 +15,10 @@ import { SettingsModal } from './components/SettingsModal';
 import { StatsView } from './components/StatsView';
 import { SundayRecapBanner } from './components/SundayRecapBanner';
 import { Toast } from './components/Toast';
+import {
+  WorkoutCompleteModal,
+  type WorkoutSummaryData,
+} from './components/WorkoutCompleteModal';
 import { WorkoutTemplatesSheet } from './components/WorkoutTemplatesSheet';
 import {
   DEFAULT_BODY_WEIGHT_LB,
@@ -85,6 +90,7 @@ import {
   buildExercisePrRecords,
   evaluateExercisePr,
   formatWeightDelta,
+  getExerciseHistorySessions,
   normalizeExerciseKey,
 } from './utils/pr';
 import {
@@ -256,6 +262,11 @@ export function App() {
   const [showMovementSheet, setShowMovementSheet] = useState<boolean>(false);
   const [movementSection, setMovementSection] = useState<'steps' | 'workout'>('steps');
   const [showSettings, setShowSettings] = useState<boolean>(false);
+  const [showOnboarding, setShowOnboarding] = useState<boolean>(
+    () => !loadSettings().onboardingCompleted
+  );
+  const [workoutCompleteSummary, setWorkoutCompleteSummary] =
+    useState<WorkoutSummaryData | null>(null);
   const [plateCalcState, setPlateCalcState] = useState<{
     open: boolean;
     weight: number;
@@ -268,6 +279,13 @@ export function App() {
   const retryingRef = useRef<boolean>(false);
   const queueMutationEpochRef = useRef<number>(0);
   const inFlightQueueSyncCountRef = useRef<number>(0);
+  const workoutSessionTrackerRef = useRef<{
+    startedAtMs: number;
+    exercisesCount: number;
+    totalSets: number;
+    totalVolumeLb: number;
+    prsHit: string[];
+  } | null>(null);
   const inFlightSetsRef = useRef<Map<string, InFlightSetTracker>>(new Map());
   const inFlightMealsRef = useRef<Map<string, InFlightMealTracker>>(new Map());
 
@@ -1324,6 +1342,39 @@ export function App() {
       }
 
       if (removeQueueId) {
+        const remainingCount = queue.filter((item) => item.id !== removeQueueId).length;
+        const addedSets = rawPayloads.reduce((s, p) => s + Math.max(1, p.sets), 0);
+        const addedVol = Math.round(
+          rawPayloads.reduce((s, p) => s + p.sets * p.reps * p.weight, 0)
+        );
+        const curTracker = workoutSessionTrackerRef.current ?? {
+          startedAtMs: Date.now() - 15 * 60_000,
+          exercisesCount: 0,
+          totalSets: 0,
+          totalVolumeLb: 0,
+          prsHit: [],
+        };
+        curTracker.exercisesCount += 1;
+        curTracker.totalSets += addedSets;
+        curTracker.totalVolumeLb += addedVol;
+        if (prBanner) curTracker.prsHit.push(prBanner.replace(/^🏆\s*/, ''));
+        workoutSessionTrackerRef.current = curTracker;
+
+        if (remainingCount === 0 && curTracker.exercisesCount >= 1) {
+          const elapsedMins = Math.max(
+            10,
+            Math.round((Date.now() - curTracker.startedAtMs) / 60_000)
+          );
+          setWorkoutCompleteSummary({
+            durationMinutes: elapsedMins,
+            exercisesCount: curTracker.exercisesCount,
+            totalSets: curTracker.totalSets,
+            totalVolumeLb: curTracker.totalVolumeLb,
+            prsHit: [...curTracker.prsHit],
+          });
+          workoutSessionTrackerRef.current = null;
+        }
+
         queueMutationEpochRef.current += 1;
         setQueue((prev) => prev.filter((item) => item.id !== removeQueueId));
         handleQueueDraftChange(removeQueueId, null);
@@ -1491,6 +1542,7 @@ export function App() {
       exercisePrefs,
       handleQueueDraftChange,
       prRecordsByExercise,
+      queue,
       settings,
       showToast,
       startRestTimer,
@@ -2465,6 +2517,47 @@ export function App() {
     ]
   );
 
+  const handleMoveQueueItem = useCallback(
+    (queueItemId: string, direction: 'up' | 'down') => {
+      const idx = queue.findIndex((q) => q.id === queueItemId);
+      if (idx === -1) return;
+      const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+      if (swapIdx < 0 || swapIdx >= queue.length) return;
+      const nextQueue = [...queue];
+      const temp = nextQueue[idx];
+      nextQueue[idx] = nextQueue[swapIdx];
+      nextQueue[swapIdx] = temp;
+      queueMutationEpochRef.current += 1;
+      setQueue(nextQueue);
+      pushQueueToCloud(nextQueue);
+    },
+    [pushQueueToCloud, queue]
+  );
+
+  const handleToggleSupersetWithNext = useCallback(
+    (queueItemId: string) => {
+      const idx = queue.findIndex((q) => q.id === queueItemId);
+      if (idx === -1 || idx >= queue.length - 1) return;
+      const a = queue[idx];
+      const b = queue[idx + 1];
+      const nextQueue = [...queue];
+
+      if (a.supersetGroup && a.supersetGroup === b.supersetGroup) {
+        nextQueue[idx] = { ...a, supersetGroup: undefined };
+        nextQueue[idx + 1] = { ...b, supersetGroup: undefined };
+        showToast('Unlinked superset', 'info');
+      } else {
+        const groupId = `ss-${makeLocalId()}`;
+        nextQueue[idx] = { ...a, supersetGroup: groupId };
+        nextQueue[idx + 1] = { ...b, supersetGroup: groupId };
+        showToast(`Linked ${a.exercise} + ${b.exercise} as Superset`, 'success');
+      }
+      queueMutationEpochRef.current += 1;
+      setQueue(nextQueue);
+    },
+    [queue, showToast]
+  );
+
   const handleRemoveQueueItem = useCallback(
     (queueItemId: string) => {
       const target = queue.find((item) => item.id === queueItemId);
@@ -2916,9 +3009,30 @@ export function App() {
   ]);
 
   const handleStartIntermediateSetRest = useCallback(
-    (exerciseName: string, setNumber: number, totalSets: number) => {
+    (
+      exerciseName: string,
+      setNumber: number,
+      totalSets: number,
+      options?: { skipRestTimer?: boolean; supersetNextExercise?: string }
+    ) => {
       unlockAudio();
       playLogConfirmCue(settings.soundEnabled, settings.hapticsEnabled);
+      if (!workoutSessionTrackerRef.current) {
+        workoutSessionTrackerRef.current = {
+          startedAtMs: Date.now(),
+          exercisesCount: 0,
+          totalSets: 0,
+          totalVolumeLb: 0,
+          prsHit: [],
+        };
+      }
+      if (options?.skipRestTimer && options.supersetNextExercise) {
+        showToast(
+          `Superset! Move straight to ${options.supersetNextExercise} (rest after pair)`,
+          'info'
+        );
+        return;
+      }
       const exRest =
         exercisePrefs[normalizeExerciseKey(exerciseName)]?.restSeconds ??
         settings.defaultRestSeconds;
@@ -3065,6 +3179,24 @@ export function App() {
       }
     },
     [showToast]
+  );
+
+  const handleApplyAdaptiveCalorieTarget = useCallback(
+    (nextCalories: number) => {
+      const safeCal = Math.max(1100, Math.round(nextCalories));
+      const updated: AppSettings = { ...settings, calorieTarget: safeCal };
+      setSettings(updated);
+      saveSettings(updated);
+      if (updated.apiUrl.trim()) {
+        pushLibraryToCloud(savedMeals, customBarcodes, {
+          calorieTarget: safeCal,
+          proteinTarget: updated.proteinTarget,
+        });
+      }
+      triggerHaptic(14, settings.hapticsEnabled);
+      showToast(`Daily calorie target updated to ${safeCal.toLocaleString()} kcal`, 'success');
+    },
+    [customBarcodes, pushLibraryToCloud, savedMeals, settings, showToast]
   );
 
   const openPlateCalculator = useCallback(
@@ -3252,12 +3384,41 @@ export function App() {
                   </div>
                 </div>
               ) : (
-                queue.map((item) => {
+                queue.map((item, idx) => {
                   const exKey = normalizeExerciseKey(item.exercise);
+                  const prevItem = idx > 0 ? queue[idx - 1] : null;
+                  const nextItem = idx < queue.length - 1 ? queue[idx + 1] : null;
+                  const isSupersetFirst = Boolean(
+                    item.supersetGroup && nextItem?.supersetGroup === item.supersetGroup
+                  );
+                  const isSupersetSecond = Boolean(
+                    item.supersetGroup && prevItem?.supersetGroup === item.supersetGroup
+                  );
+                  let supersetLetterIdx = 0;
+                  if (isSupersetFirst || isSupersetSecond) {
+                    const seenGroups = new Set<string>();
+                    for (let i = 0; i <= idx; i++) {
+                      const g = queue[i].supersetGroup;
+                      if (g) seenGroups.add(g);
+                    }
+                    supersetLetterIdx = Math.max(0, seenGroups.size - 1);
+                  }
+                  const letter = String.fromCharCode(65 + (supersetLetterIdx % 26));
+                  const supersetBadge = isSupersetFirst
+                    ? `Superset ${letter}1`
+                    : isSupersetSecond
+                      ? `Superset ${letter}2`
+                      : undefined;
                   return (
                     <QueueCard
                       key={item.id}
                       item={item}
+                      index={idx}
+                      totalCount={queue.length}
+                      supersetBadge={supersetBadge}
+                      isSupersetFirst={isSupersetFirst}
+                      supersetPartnerName={isSupersetFirst ? nextItem?.exercise : undefined}
+                      recentHistory={getExerciseHistorySessions(sessionLog, item.exercise, 5)}
                       draft={queueDrafts[item.id]}
                       prRecord={prRecordsByExercise.get(exKey)}
                       preferredUnit={exercisePrefs[exKey]?.unit ?? 'lb'}
@@ -3267,6 +3428,8 @@ export function App() {
                       onChangeUnitPref={handleSaveExerciseUnitPref}
                       onOpenPlateCalc={openPlateCalculator}
                       onStartSetRest={handleStartIntermediateSetRest}
+                      onMoveItem={handleMoveQueueItem}
+                      onToggleSupersetWithNext={handleToggleSupersetWithNext}
                       onRemoveItem={handleRemoveQueueItem}
                       onLogSets={(payloads, queueId) => handleLogSets(payloads, queueId)}
                     />
@@ -3353,10 +3516,12 @@ export function App() {
               weightLog={weightLog}
               calorieTarget={settings.calorieTarget}
               proteinTarget={settings.proteinTarget}
+              showMedicationTracking={Boolean(settings.showMedicationTracking)}
               isMockMode={isMockMode}
               isSyncing={isSyncing}
               onRefresh={handleRefresh}
               onCopyRecap={handleCopyRecap}
+              onApplyCalorieTarget={handleApplyAdaptiveCalorieTarget}
               onSelectDate={(iso) => {
                 triggerHaptic(8, settings.hapticsEnabled);
                 setSelectedNutritionDate(iso);
@@ -3538,6 +3703,61 @@ export function App() {
         onTestSheetUrl={handleTestSheetUrl}
         onExportBackup={() => void handleExportBackup()}
         onImportBackup={handleImportBackup}
+      />
+
+      <WorkoutCompleteModal
+        open={Boolean(workoutCompleteSummary)}
+        summary={workoutCompleteSummary}
+        currentWeightLb={currentWeightLb}
+        onClose={() => setWorkoutCompleteSummary(null)}
+        onLogWorkoutBurn={(durationMinutes, caloriesBurned) => {
+          handleLogActivityBurn({
+            type: 'activity',
+            date: getTodayISO(),
+            activity: 'Weightlifting',
+            durationMinutes,
+            intensity: 'Moderate',
+            caloriesBurned,
+            weightUsed: currentWeightLb,
+            source: 'manual',
+            notes: workoutCompleteSummary
+              ? `${workoutCompleteSummary.totalSets} sets · ${workoutCompleteSummary.totalVolumeLb.toLocaleString()} lb`
+              : 'Completed LiftLog queue',
+          });
+        }}
+      />
+
+      <OnboardingModal
+        open={showOnboarding}
+        initialWeightLb={currentWeightLb}
+        initialGoal={settings.fitnessGoal}
+        onComplete={(res) => {
+          const updated: AppSettings = {
+            ...settings,
+            defaultBodyWeightLb: res.bodyWeightLb,
+            fitnessGoal: res.goal,
+            calorieTarget: res.calorieTarget,
+            proteinTarget: res.proteinTarget,
+            onboardingCompleted: true,
+          };
+          setSettings(updated);
+          saveSettings(updated);
+          setShowOnboarding(false);
+          if (res.openSettingsAfter) {
+            setShowSettings(true);
+          } else {
+            showToast(
+              `Targets set: ${res.calorieTarget.toLocaleString()} kcal · ${res.proteinTarget}g protein`,
+              'success'
+            );
+          }
+        }}
+        onSkip={() => {
+          const updated: AppSettings = { ...settings, onboardingCompleted: true };
+          setSettings(updated);
+          saveSettings(updated);
+          setShowOnboarding(false);
+        }}
       />
     </div>
   );

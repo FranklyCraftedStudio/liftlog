@@ -320,6 +320,102 @@ export function buildLatestExerciseTargets(
   return result;
 }
 
+export interface ExerciseHistorySession {
+  date: string;
+  sets: number;
+  topWeight: number;
+  topReps: number;
+  volume: number;
+  est1Rm: number;
+  rir: string;
+}
+
+/**
+ * Returns up to `limit` most recent workout dates for a specific exercise (newest first),
+ * aggregating multiple split rows logged on the same date.
+ */
+export function getExerciseHistorySessions(
+  sessionLog: SessionLogEntry[],
+  exerciseName: string,
+  limit = 5
+): ExerciseHistorySession[] {
+  const key = normalizeExerciseKey(exerciseName);
+  if (!key) return [];
+
+  const byDate = new Map<string, ExerciseHistorySession>();
+  for (const entry of sessionLog) {
+    if (normalizeExerciseKey(entry.payload.exercise || '') !== key) continue;
+    const d = entry.payload.date;
+    const sets = Math.max(1, Math.round(entry.payload.sets || 1));
+    const reps = Math.max(1, Math.round(entry.payload.reps || 1));
+    const wt = Math.max(0, entry.payload.weight || 0);
+    const vol = Math.round(sets * reps * wt);
+    const e1rm = estimateOneRepMax(wt, reps);
+    const cur = byDate.get(d);
+    if (!cur) {
+      byDate.set(d, {
+        date: d,
+        sets,
+        topWeight: wt,
+        topReps: reps,
+        volume: vol,
+        est1Rm: e1rm,
+        rir: entry.payload.rir || '',
+      });
+    } else {
+      cur.sets += sets;
+      cur.volume += vol;
+      if (e1rm > cur.est1Rm) cur.est1Rm = e1rm;
+      if (wt > cur.topWeight || (wt === cur.topWeight && reps > cur.topReps)) {
+        cur.topWeight = wt;
+        cur.topReps = reps;
+      }
+      if (!cur.rir && entry.payload.rir) cur.rir = entry.payload.rir;
+    }
+  }
+
+  return Array.from(byDate.values())
+    .sort((a, b) => b.date.localeCompare(a.date))
+    .slice(0, limit);
+}
+
+export interface OverloadSuggestion {
+  label: string;
+  suggestedWeightLb?: number;
+  suggestedReps?: number;
+}
+
+/**
+ * Generates a progressive overload nudge if the lifter met or beat the queued target last session.
+ */
+export function computeProgressiveOverloadNudge(
+  item: Pick<QueueItem, 'sets' | 'reps' | 'weight'>,
+  recentSessions: ExerciseHistorySession[]
+): OverloadSuggestion | null {
+  const last = recentSessions[0];
+  if (!last || last.topWeight <= 0) return null;
+
+  const hitTargetVolume =
+    last.sets >= item.sets && last.topWeight >= item.weight && last.topReps >= item.reps;
+  if (!hitTargetVolume) return null;
+
+  const rirNum = Number.parseFloat(last.rir);
+  const easyEffort = Number.isFinite(rirNum) && rirNum >= 2;
+  const increment = last.topWeight >= 135 ? 5 : 2.5;
+  const nextWeight = round1(last.topWeight + increment);
+
+  if (easyEffort || last.topReps >= item.reps + 1 || last.topWeight >= item.weight) {
+    return {
+      label: `Hit ${last.sets}×${last.topReps} @ ${last.topWeight} lb last time — try +${increment} lb`,
+      suggestedWeightLb: nextWeight,
+    };
+  }
+  return {
+    label: `Beat last session — aim for ${last.topReps + 1} reps`,
+    suggestedReps: last.topReps + 1,
+  };
+}
+
 /**
  * Groups completed working sets by distinct weight so pyramid/drop sets record 100% accurate
  * training volume (e.g. 200x6 + 160x10 logs two exact entries instead of a 200x8 inflation).

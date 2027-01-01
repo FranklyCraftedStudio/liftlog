@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Activity,
   Award,
   BarChart3,
   Check,
@@ -27,6 +28,7 @@ import {
   shiftIsoDate,
   toLocalISO,
 } from '../utils/date';
+import { calculateAdaptiveTdee } from '../utils/tdee';
 
 interface StatsViewProps {
   stats: WeeklyStatsData | null;
@@ -36,11 +38,13 @@ interface StatsViewProps {
   weightLog?: WeightLogEntry[];
   calorieTarget: number;
   proteinTarget: number;
+  showMedicationTracking?: boolean;
   isMockMode: boolean;
   isSyncing: boolean;
   onRefresh: () => void;
   onCopyRecap: (text: string) => void;
   onSelectDate?: (dateIso: string) => void;
+  onApplyCalorieTarget?: (nextCalories: number) => void;
 }
 
 type RecapWindow = 'rolling7' | 'completedWeek';
@@ -90,11 +94,13 @@ export const StatsView: React.FC<StatsViewProps> = ({
   weightLog = [],
   calorieTarget,
   proteinTarget,
+  showMedicationTracking = false,
   isMockMode,
   isSyncing,
   onRefresh,
   onCopyRecap,
   onSelectDate,
+  onApplyCalorieTarget,
 }) => {
   const isSunday = new Date().getDay() === 0;
   const [windowMode, setWindowMode] = useState<RecapWindow>(
@@ -324,8 +330,19 @@ export const StatsView: React.FC<StatsViewProps> = ({
     };
   }, [stats?.latestWeight, weightLog, weightRange]);
 
+  const adaptiveTdee = useMemo(
+    () =>
+      calculateAdaptiveTdee({
+        dailyNutrition: Array.from(dailyMap.values()),
+        weightLog,
+        windowDays: 14,
+      }),
+    [dailyMap, weightLog]
+  );
+
   const hasActiveRetaDose = Boolean(
-    stats?.totals.currentRetaDose &&
+    showMedicationTracking &&
+      stats?.totals.currentRetaDose &&
       stats.totals.currentRetaDose !== '—' &&
       stats.totals.currentRetaDose.toLowerCase() !== 'pending'
   );
@@ -339,12 +356,21 @@ export const StatsView: React.FC<StatsViewProps> = ({
     ];
 
     if (latestWeek) {
+      const medSuffix =
+        showMedicationTracking && latestWeek.retaDose && latestWeek.retaDose !== '—'
+          ? ` · Med: ${latestWeek.retaDose}`
+          : '';
       lines.push(
-        `• Lifting (${latestWeek.week}): ${latestWeek.liftingDays} days · ${latestWeek.totalSets} sets · ${formatCompactVolume(latestWeek.totalVolume)} · Runs: ${latestWeek.totalMiles.toFixed(2)} mi · Avg Wt: ${latestWeek.avgWeight || '—'} · Reta: ${latestWeek.retaDose || '—'}`
+        `• Lifting (${latestWeek.week}): ${latestWeek.liftingDays} days · ${latestWeek.totalSets} sets · ${formatCompactVolume(latestWeek.totalVolume)} · Runs: ${latestWeek.totalMiles.toFixed(2)} mi · Avg Wt: ${latestWeek.avgWeight || '—'}${medSuffix}`
       );
     } else if (sessionLog.length > 0) {
       const localSets = sessionLog.reduce((s, e) => s + e.payload.sets, 0);
       lines.push(`• Local Session Log: ${localSets} sets across ${sessionLog.length} entries`);
+    }
+    if (adaptiveTdee) {
+      lines.push(
+        `• Adaptive TDEE (${adaptiveTdee.windowDays}d): ~${adaptiveTdee.estimatedTdee.toLocaleString()} kcal/day (avg intake ${adaptiveTdee.avgDailyCalories.toLocaleString()} kcal, weight rate ${adaptiveTdee.weeklyWeightChangeLb > 0 ? '+' : ''}${adaptiveTdee.weeklyWeightChangeLb} lb/wk)`
+      );
     }
 
     onCopyRecap(lines.join('\n'));
@@ -572,7 +598,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
             <p className="text-xs font-bold text-zinc-200">Connect full Google Sheet stats</p>
             <p className="mt-0.5 text-[11px] text-zinc-400">
               Update your Apps Script with the latest Code.gs and tap Sync to pull weekly lifting
-              totals, PRs, and Retatrutide history.
+              totals and PR history.
             </p>
           </div>
           <button
@@ -586,6 +612,115 @@ export const StatsView: React.FC<StatsViewProps> = ({
           </button>
         </div>
       )}
+
+      {/* MacroFactor-Style Adaptive TDEE Card */}
+      <section className="rounded-2xl border border-emerald-500/30 bg-zinc-900/95 p-4">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-1.5">
+              <Activity className="h-4 w-4 text-emerald-400" />
+              <h3 className="text-sm font-extrabold uppercase tracking-wider text-zinc-200">
+                Adaptive TDEE
+              </h3>
+            </div>
+            <p className="mt-0.5 text-[11px] text-zinc-400">
+              True maintenance calories from your weight trend vs. daily intake
+            </p>
+          </div>
+          {adaptiveTdee && (
+            <span
+              className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold uppercase ${
+                adaptiveTdee.confidence === 'high'
+                  ? 'bg-emerald-500/20 text-emerald-300'
+                  : adaptiveTdee.confidence === 'medium'
+                    ? 'bg-sky-500/20 text-sky-300'
+                    : 'bg-amber-500/20 text-amber-300'
+              }`}
+            >
+              {adaptiveTdee.confidence} conf
+            </span>
+          )}
+        </div>
+
+        {adaptiveTdee ? (
+          <div className="mt-3 space-y-3">
+            <div className="grid grid-cols-3 gap-2">
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-center">
+                <p className="text-[9px] font-bold uppercase text-emerald-300">Est. TDEE</p>
+                <p className="mt-0.5 text-lg font-black tabular-nums text-white">
+                  {adaptiveTdee.estimatedTdee.toLocaleString()}
+                </p>
+                <p className="text-[10px] text-zinc-400">kcal / day</p>
+              </div>
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950 p-2.5 text-center">
+                <p className="text-[9px] font-bold uppercase text-zinc-400">Avg Intake</p>
+                <p className="mt-0.5 text-lg font-black tabular-nums text-zinc-100">
+                  {adaptiveTdee.avgDailyCalories.toLocaleString()}
+                </p>
+                <p className="text-[10px] text-zinc-500">{adaptiveTdee.loggedCalorieDays}d logged</p>
+              </div>
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950 p-2.5 text-center">
+                <p className="text-[9px] font-bold uppercase text-zinc-400">Weight Rate</p>
+                <p
+                  className={`mt-0.5 text-lg font-black tabular-nums ${
+                    adaptiveTdee.weeklyWeightChangeLb <= 0 ? 'text-emerald-300' : 'text-amber-300'
+                  }`}
+                >
+                  {adaptiveTdee.weeklyWeightChangeLb > 0 ? '+' : ''}
+                  {adaptiveTdee.weeklyWeightChangeLb}
+                </p>
+                <p className="text-[10px] text-zinc-500">lb / wk</p>
+              </div>
+            </div>
+
+            {onApplyCalorieTarget && (
+              <div className="space-y-1.5">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                  Tap to Apply Recommended Daily Target
+                </p>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { key: 'cut', label: 'Cut', val: adaptiveTdee.recommendedCalories.cut },
+                      {
+                        key: 'maintain',
+                        label: 'Maintain',
+                        val: adaptiveTdee.recommendedCalories.maintain,
+                      },
+                      { key: 'bulk', label: 'Lean Bulk', val: adaptiveTdee.recommendedCalories.bulk },
+                    ] as const
+                  ).map((opt) => {
+                    const isCurrent = Math.abs(calorieTarget - opt.val) <= 15;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => onApplyCalorieTarget(opt.val)}
+                        className={`rounded-xl border px-2 py-2 text-center transition active:scale-95 ${
+                          isCurrent
+                            ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
+                            : 'border-zinc-800 bg-zinc-950 text-zinc-200 hover:border-emerald-500/40'
+                        }`}
+                      >
+                        <p className="text-[10px] font-bold uppercase text-zinc-400">{opt.label}</p>
+                        <p className="text-xs font-extrabold tabular-nums">
+                          {opt.val.toLocaleString()} kcal
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          <p className="mt-2.5 rounded-xl border border-zinc-800/80 bg-zinc-950/75 px-3 py-2.5 text-xs leading-relaxed text-zinc-400">
+            Log at least <strong className="text-zinc-200">4 morning weigh-ins</strong> and{' '}
+            <strong className="text-zinc-200">5 days of meals</strong> across a 7–14 day span to
+            unlock your adaptive maintenance calorie estimate.
+          </p>
+        )}
+      </section>
 
       {/* Body-Weight & 7-Day Moving Average Trend Chart */}
       {weightTrend && (
@@ -776,8 +911,8 @@ export const StatsView: React.FC<StatsViewProps> = ({
                     {w.avgWeight && w.avgWeight !== '—' && (
                       <span>Wt: {w.avgWeight}</span>
                     )}
-                    {w.retaDose && w.retaDose !== 'Pending' && (
-                      <span className="text-sky-300/90">Reta: {w.retaDose}</span>
+                    {showMedicationTracking && w.retaDose && w.retaDose !== 'Pending' && (
+                      <span className="text-sky-300/90">Med: {w.retaDose}</span>
                     )}
                   </div>
                 </div>

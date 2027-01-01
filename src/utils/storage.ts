@@ -125,6 +125,25 @@ export function loadSettings(): AppSettings {
       typeof saved.hapticsEnabled === 'boolean'
         ? saved.hapticsEnabled
         : DEFAULT_SETTINGS.hapticsEnabled,
+    showMedicationTracking:
+      typeof saved.showMedicationTracking === 'boolean'
+        ? saved.showMedicationTracking
+        : Boolean(typeof saved.apiUrl === 'string' && saved.apiUrl.trim().length > 0),
+    fitnessGoal:
+      saved.fitnessGoal === 'cut' ||
+      saved.fitnessGoal === 'maintain' ||
+      saved.fitnessGoal === 'bulk'
+        ? saved.fitnessGoal
+        : DEFAULT_SETTINGS.fitnessGoal,
+    onboardingCompleted:
+      typeof saved.onboardingCompleted === 'boolean'
+        ? saved.onboardingCompleted
+        : Boolean(
+            (typeof saved.apiUrl === 'string' && saved.apiUrl.trim().length > 0) ||
+              (typeof saved.geminiApiKey === 'string' && saved.geminiApiKey.trim().length > 0) ||
+              (typeof saved.calorieTarget === 'number' &&
+                saved.calorieTarget !== DEFAULT_SETTINGS.calorieTarget)
+          ),
   };
 }
 
