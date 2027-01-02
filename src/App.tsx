@@ -168,7 +168,7 @@ import {
   purgeCorruptedLegacyMedicationEntries,
   sanitizeRemoteMedicationRows,
 } from './utils/medicationImport';
-import { computeStreak } from './utils/streak';
+import { computeStreak, DEFAULT_STREAK_CARRYOVER } from './utils/streak';
 
 function makeLocalId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -3582,7 +3582,11 @@ export function App() {
         isOnline={isOnline}
         isSyncing={isSyncing}
         pendingCount={totalPendingCount}
-        streak={computeStreak(sessionLog)}
+        streak={computeStreak(sessionLog, new Date(), {
+          nutritionLog,
+          dailyNutritionStats: weeklyStats?.dailyNutrition,
+          carryover: DEFAULT_STREAK_CARRYOVER,
+        })}
         onRefresh={handleRefresh}
         onRetryOffline={() => void retryOfflineQueue(false)}
         onOpenSettings={() => setShowSettings(true)}

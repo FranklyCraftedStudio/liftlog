@@ -71,7 +71,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         <div className="flex shrink-0 items-center gap-1.5">
           {streak > 0 && (
             <div
-              title={`${streak}-day streak`}
+              title={`${streak}-day streak (food or workout)`}
               aria-label={`${streak} day streak`}
               className="flex min-h-[44px] items-center gap-1 rounded-xl border border-orange-500/40 bg-orange-500/15 px-2.5 text-xs font-bold text-orange-200"
             >

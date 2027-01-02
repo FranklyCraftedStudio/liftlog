@@ -317,6 +317,41 @@ describe('Date utilities, Workout Streak & Energy Expenditure', () => {
 
     entries.push(makeEntry('2026-12-31'));
     assert.equal(computeStreak(entries, now), 4);
+
+    // Food logs also count toward the streak, and carryover starts the streak at 36 days
+    const foodOnly = [
+      { localId: 'f1', loggedAt: '2027-01-01T12:00:00', payload: { date: '2027-01-01' } },
+    ] as never;
+    const jan1 = new Date(2027, 0, 1, 18, 0, 0);
+    assert.equal(
+      computeStreak([], jan1, {
+        nutritionLog: foodOnly,
+        carryover: { endDate: '2026-12-31', days: 35 },
+      }),
+      36
+    );
+
+    const jan2 = new Date(2027, 0, 2, 18, 0, 0);
+    const jan2Food = [
+      { localId: 'f1', loggedAt: '2027-01-01T12:00:00', payload: { date: '2027-01-01' } },
+      { localId: 'f2', loggedAt: '2027-01-02T09:00:00', payload: { date: '2027-01-02' } },
+    ] as never;
+    assert.equal(
+      computeStreak([], jan2, {
+        nutritionLog: jan2Food,
+        carryover: { endDate: '2026-12-31', days: 35 },
+      }),
+      37
+    );
+
+    const jan4 = new Date(2027, 0, 4, 18, 0, 0);
+    assert.equal(
+      computeStreak([], jan4, {
+        nutritionLog: jan2Food,
+        carryover: { endDate: '2026-12-31', days: 35 },
+      }),
+      0
+    );
   });
 
   it('shifts ISO dates across month and year boundaries cleanly', () => {
