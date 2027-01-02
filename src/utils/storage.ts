@@ -1,9 +1,19 @@
-import { DEFAULT_SETTINGS, MOCK_EXERCISES, STORAGE_KEYS } from '../config.ts';
+import {
+  DEFAULT_FIBER_TARGET_G,
+  DEFAULT_MEDICATION_CADENCE_DAYS,
+  DEFAULT_MEDICATION_NAME,
+  DEFAULT_SETTINGS,
+  DEFAULT_SODIUM_LIMIT_MG,
+  DEFAULT_WATER_TARGET_OZ,
+  MOCK_EXERCISES,
+  STORAGE_KEYS,
+} from '../config.ts';
 import type {
   ActivityBurnEntry,
   AppSettings,
   BarcodeProduct,
   ExercisePreference,
+  MedicationLogEntry,
   NutritionLogEntry,
   OfflineMiscEntry,
   OfflineNutritionEntry,
@@ -129,6 +139,34 @@ export function loadSettings(): AppSettings {
       typeof saved.showMedicationTracking === 'boolean'
         ? saved.showMedicationTracking
         : Boolean(typeof saved.apiUrl === 'string' && saved.apiUrl.trim().length > 0),
+    waterTargetOz:
+      typeof saved.waterTargetOz === 'number' &&
+      saved.waterTargetOz >= 16 &&
+      saved.waterTargetOz <= 400
+        ? Math.round(saved.waterTargetOz)
+        : DEFAULT_WATER_TARGET_OZ,
+    fiberTargetG:
+      typeof saved.fiberTargetG === 'number' &&
+      saved.fiberTargetG >= 5 &&
+      saved.fiberTargetG <= 120
+        ? Math.round(saved.fiberTargetG)
+        : DEFAULT_FIBER_TARGET_G,
+    sodiumLimitMg:
+      typeof saved.sodiumLimitMg === 'number' &&
+      saved.sodiumLimitMg >= 500 &&
+      saved.sodiumLimitMg <= 8000
+        ? Math.round(saved.sodiumLimitMg)
+        : DEFAULT_SODIUM_LIMIT_MG,
+    medicationName:
+      typeof saved.medicationName === 'string' && saved.medicationName.trim()
+        ? saved.medicationName.trim()
+        : DEFAULT_MEDICATION_NAME,
+    medicationCadenceDays:
+      typeof saved.medicationCadenceDays === 'number' &&
+      saved.medicationCadenceDays >= 1 &&
+      saved.medicationCadenceDays <= 30
+        ? Math.round(saved.medicationCadenceDays)
+        : DEFAULT_MEDICATION_CADENCE_DAYS,
     fitnessGoal:
       saved.fitnessGoal === 'cut' ||
       saved.fitnessGoal === 'maintain' ||
@@ -324,6 +362,35 @@ export function loadActivityBurnLog(): ActivityBurnEntry[] {
 
 export function saveActivityBurnLog(entries: ActivityBurnEntry[]): void {
   writeJSON(STORAGE_KEYS.activityBurnLog, entries);
+}
+
+export function loadMedicationLog(): MedicationLogEntry[] {
+  return readJSON<MedicationLogEntry[]>(STORAGE_KEYS.medicationLog, []);
+}
+
+export function saveMedicationLog(entries: MedicationLogEntry[]): void {
+  writeJSON(STORAGE_KEYS.medicationLog, entries);
+}
+
+/** Entry IDs of sheet-imported legacy doses the user deleted, so they are not re-imported. */
+export function loadDeletedMedicationImports(): string[] {
+  return readJSON<string[]>(STORAGE_KEYS.deletedMedicationImports, []);
+}
+
+export function saveDeletedMedicationImports(ids: string[]): void {
+  writeJSON(STORAGE_KEYS.deletedMedicationImports, Array.from(new Set(ids)).slice(-300));
+}
+
+export function loadWaterByDate(): Record<string, number> {
+  return readJSON<Record<string, number>>(STORAGE_KEYS.waterByDate, {});
+}
+
+export function saveWaterByDate(entries: Record<string, number>): void {
+  const sorted = Object.entries(entries)
+    .filter(([, oz]) => Number.isFinite(oz) && oz > 0)
+    .sort((a, b) => b[0].localeCompare(a[0]));
+  const pruned = Object.fromEntries(sorted.slice(0, 180));
+  writeJSON(STORAGE_KEYS.waterByDate, pruned);
 }
 
 export function loadLastSyncAt(): string | null {

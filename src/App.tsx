@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, CloudUpload, Layers, ListPlus, Plus, RefreshCw, Zap } from 'lucide-react';
-import { AddExerciseSheet, type AddExerciseMode } from './components/AddExerciseSheet';
-import { AddMealSheet, type AddMealInitialMode } from './components/AddMealSheet';
+import type { AddExerciseMode } from './components/AddExerciseSheet';
+import type { AddMealInitialMode } from './components/AddMealSheet';
 import { BottomNav } from './components/BottomNav';
 import { HeaderBar } from './components/HeaderBar';
 import { MovementSheet } from './components/MovementSheet';
@@ -10,9 +10,8 @@ import { OnboardingModal } from './components/OnboardingModal';
 import { PlateCalculatorModal } from './components/PlateCalculatorModal';
 import { QueueCard } from './components/QueueCard';
 import { RestTimerBanner } from './components/RestTimerBanner';
-import { SessionLogView } from './components/SessionLogView';
 import { SettingsModal } from './components/SettingsModal';
-import { StatsView } from './components/StatsView';
+import { SortableGroup, SortableItem } from './components/Sortable';
 import { SundayRecapBanner } from './components/SundayRecapBanner';
 import { Toast } from './components/Toast';
 import {
@@ -23,10 +22,27 @@ import { WorkoutTemplatesSheet } from './components/WorkoutTemplatesSheet';
 import {
   DEFAULT_BODY_WEIGHT_LB,
   DEFAULT_CALORIE_TARGET,
+  DEFAULT_FIBER_TARGET_G,
   DEFAULT_PROTEIN_TARGET,
+  DEFAULT_SODIUM_LIMIT_MG,
+  DEFAULT_WATER_TARGET_OZ,
   calculateStepCalories,
   getTodayISO,
 } from './config';
+
+// Heavy, non-initial views and sheets are code-split so the Nutrition tab paints fast.
+const StatsView = lazy(() =>
+  import('./components/StatsView').then((m) => ({ default: m.StatsView }))
+);
+const SessionLogView = lazy(() =>
+  import('./components/SessionLogView').then((m) => ({ default: m.SessionLogView }))
+);
+const AddMealSheet = lazy(() =>
+  import('./components/AddMealSheet').then((m) => ({ default: m.AddMealSheet }))
+);
+const AddExerciseSheet = lazy(() =>
+  import('./components/AddExerciseSheet').then((m) => ({ default: m.AddExerciseSheet }))
+);
 import { useBackup } from './hooks/useBackup';
 import { useNativeIntegration } from './hooks/useNativeIntegration';
 import { useRestTimer } from './hooks/useRestTimer';
@@ -56,6 +72,8 @@ import type {
   ExercisePreference,
   LogSetPayload,
   MealCategory,
+  MedicationLogEntry,
+  MedicationLogPayload,
   MiscSyncPayload,
   NutritionDeletePayload,
   NutritionLogEntry,
@@ -79,7 +97,7 @@ import type {
   WorkoutTemplate,
   WorkoutTemplateItem,
 } from './types';
-import { round1 } from './utils/date';
+import { round1, toLocalISO } from './utils/date';
 import { playLogConfirmCue, triggerHaptic, unlockAudio } from './utils/feedback';
 import {
   isNativeAndroidApp,
@@ -102,9 +120,11 @@ import {
   loadCustomBarcodes,
   loadDeletedActivityKeys,
   loadDeletedLiftKeys,
+  loadDeletedMedicationImports,
   loadExercisePrefs,
   loadLastSyncAt,
   loadLibrarySynced,
+  loadMedicationLog,
   loadNutritionLog,
   loadOfflineMisc,
   loadOfflineNutrition,
@@ -124,9 +144,11 @@ import {
   saveCustomBarcodeProduct,
   saveDeletedActivityKeys,
   saveDeletedLiftKeys,
+  saveDeletedMedicationImports,
   saveExercisePrefs,
   saveLastSyncAt,
   saveLibrarySynced,
+  saveMedicationLog,
   saveNutritionLog,
   saveOfflineMisc,
   saveOfflineNutrition,
@@ -136,9 +158,12 @@ import {
   saveSessionLog,
   saveSettings,
   saveStepsLog,
+  saveWaterByDate,
   saveWeightLog,
   saveWorkoutTemplates,
+  loadWaterByDate,
 } from './utils/storage';
+import { parseWeeklyRetaDoseImports } from './utils/medicationImport';
 import { computeStreak } from './utils/streak';
 
 function makeLocalId(): string {
@@ -242,6 +267,11 @@ export function App() {
   const [activityBurnLog, setActivityBurnLog] = useState<ActivityBurnEntry[]>(() =>
     loadActivityBurnLog()
   );
+  const [medicationLog, setMedicationLog] = useState<MedicationLogEntry[]>(() =>
+    loadMedicationLog()
+  );
+  const [waterByDate, setWaterByDate] = useState<Record<string, number>>(() => loadWaterByDate());
+  const [sharedMealText, setSharedMealText] = useState<string>('');
   const [dismissedSundayBanner, setDismissedSundayBanner] = useState<boolean>(false);
   const [lastSyncAt, setLastSyncAt] = useState<string | null>(() => loadLastSyncAt());
 
@@ -326,6 +356,33 @@ export function App() {
   useEffect(() => saveWeightLog(weightLog), [weightLog]);
   useEffect(() => saveStepsLog(stepsByDate), [stepsByDate]);
   useEffect(() => saveActivityBurnLog(activityBurnLog), [activityBurnLog]);
+  useEffect(() => saveMedicationLog(medicationLog), [medicationLog]);
+  useEffect(() => saveWaterByDate(waterByDate), [waterByDate]);
+
+  // PWA shortcuts (?tab=queue|nutrition|stats|session) and share-target (?share=1&text=...)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const tab = params.get('tab');
+    if (tab === 'queue' || tab === 'nutrition' || tab === 'stats' || tab === 'session') {
+      setActiveTab(tab);
+    }
+    const shared = [params.get('text'), params.get('title'), params.get('url')]
+      .filter((part) => part && part.trim())
+      .join(' ')
+      .trim();
+    const isShare = params.has('share') || params.has('text') || params.has('shared');
+    if (isShare) {
+      if (shared) setSharedMealText(shared);
+      setActiveTab('nutrition');
+      setEditingMealEntry(null);
+      setAddMealMode('text');
+      setShowAddMeal(true);
+    }
+    if (window.location.search) {
+      window.history.replaceState({}, '', window.location.pathname + window.location.hash);
+    }
+  }, []);
 
   const handleSaveExerciseRestPref = useCallback((exerciseName: string, seconds: number) => {
     const key = normalizeExerciseKey(exerciseName);
@@ -870,6 +927,8 @@ export function App() {
                         servingLabel: rm.servingLabel,
                         source: validSource,
                         notes: rm.notes,
+                        ...(rm.fiber && rm.fiber > 0 ? { fiber: rm.fiber } : {}),
+                        ...(rm.sodium && rm.sodium > 0 ? { sodium: rm.sodium } : {}),
                       },
                     };
                   }
@@ -895,6 +954,8 @@ export function App() {
                       servingLabel: rm.servingLabel,
                       source: validSource,
                       notes: rm.notes,
+                      ...(rm.fiber && rm.fiber > 0 ? { fiber: rm.fiber } : {}),
+                      ...(rm.sodium && rm.sodium > 0 ? { sodium: rm.sodium } : {}),
                     },
                   });
                 }
@@ -1113,6 +1174,93 @@ export function App() {
           }
         }
 
+        // Reconcile GLP-1 / medication dose history from Google Sheets.
+        // Newer Code.gs deployments return `medications` (including legacy sheet doses);
+        // older deployments lack it, so fall back to parsing the Dashboard weekly Reta summaries.
+        {
+          const legacyFallback = !Array.isArray(data.medications)
+            ? parseWeeklyRetaDoseImports(
+                data.stats?.weeks ?? [],
+                toLocalISO(new Date()),
+                settings.medicationName || 'Retatrutide'
+              )
+            : [];
+          const remoteMedRows = [
+            ...(Array.isArray(data.medications) ? data.medications : []),
+            ...legacyFallback,
+          ];
+          if (targetUrl.trim() && remoteMedRows.length > 0) {
+            const dismissedImports = new Set(loadDeletedMedicationImports());
+            const isoDiffDays = (a: string, b: string) =>
+              Math.round(
+                (new Date(`${a}T00:00:00Z`).getTime() - new Date(`${b}T00:00:00Z`).getTime()) /
+                  86_400_000
+              );
+            const toEntry = (rm: (typeof remoteMedRows)[number]): MedicationLogEntry => ({
+              localId: rm.entryId,
+              loggedAt: `${rm.date}T12:00:00.000Z`,
+              status: 'synced',
+              row: rm.row,
+              payload: {
+                type: 'medication',
+                entryId: rm.entryId,
+                date: rm.date,
+                time: rm.time,
+                medication: rm.medication,
+                doseMg: rm.doseMg,
+                site: rm.site,
+                sideEffects: Array.isArray(rm.sideEffects)
+                  ? rm.sideEffects
+                  : typeof rm.sideEffects === 'string' && rm.sideEffects
+                    ? rm.sideEffects
+                        .split(',')
+                        .map((s) => s.trim())
+                        .filter(Boolean)
+                    : [],
+                foodNoise: rm.foodNoise,
+                notes: rm.notes,
+              },
+            });
+            setMedicationLog((prev) => {
+              let working = prev;
+              let changed = false;
+              const isSummaryId = (id?: string) => Boolean(id && id.startsWith('sheet-legacy-summary-'));
+              for (const rm of remoteMedRows) {
+                if (dismissedImports.has(rm.entryId)) continue;
+                const rmIsSummary = isSummaryId(rm.entryId);
+                const sameDoseNear = (m: MedicationLogEntry) =>
+                  Math.abs((m.payload.doseMg || 0) - rm.doseMg) < 0.01 &&
+                  Math.abs(isoDiffDays(m.payload.date, rm.date)) <= 6;
+
+                // A precise sheet-table or in-app dose supersedes an approximate weekly summary.
+                if (!rmIsSummary) {
+                  const before = working.length;
+                  working = working.filter(
+                    (m) => !(isSummaryId(m.localId) && sameDoseNear(m))
+                  );
+                  if (working.length !== before) changed = true;
+                } else if (working.some((m) => sameDoseNear(m))) {
+                  // Weekly summary already represented by a precise or existing dose.
+                  continue;
+                }
+
+                const exists = working.some(
+                  (m) =>
+                    m.localId === rm.entryId ||
+                    m.payload.entryId === rm.entryId ||
+                    (m.payload.date === rm.date &&
+                      m.payload.medication === rm.medication &&
+                      m.payload.doseMg === rm.doseMg)
+                );
+                if (exists) continue;
+                working = [...working, toEntry(rm)];
+                changed = true;
+              }
+              return changed ? working : prev;
+            });
+          }
+        }
+
         if (targetUrl.trim() && (data.schemaVersion ?? 1) >= 2) {
           const hasPendingLibrarySync = loadOfflineMisc().some(
             (m) => m.payload.type === 'sync_library'
@@ -1268,7 +1416,13 @@ export function App() {
         setIsSyncing(false);
       }
     },
-    [pushLibraryToCloud, settings.apiUrl, settings.defaultBodyWeightLb, showToast]
+    [
+      pushLibraryToCloud,
+      settings.apiUrl,
+      settings.defaultBodyWeightLb,
+      settings.medicationName,
+      showToast,
+    ]
   );
 
   // Initial load: flush pending offline writes first (if online), then fetch queue & Sheet state
@@ -1982,9 +2136,14 @@ export function App() {
   );
 
   const handleLogMeal = useCallback(
-    (rawPayload: NutritionLogPayload, options?: { customSuccessToast?: string }) => {
-      unlockAudio();
-      playLogConfirmCue(settings.soundEnabled, settings.hapticsEnabled);
+    (
+      rawPayload: NutritionLogPayload,
+      options?: { customSuccessToast?: string; silentCue?: boolean; silentToast?: boolean }
+    ) => {
+      if (!options?.silentCue) {
+        unlockAudio();
+        playLogConfirmCue(settings.soundEnabled, settings.hapticsEnabled);
+      }
 
       const localId = makeLocalId();
       const payload: NutritionLogPayload = {
@@ -2009,10 +2168,12 @@ export function App() {
       });
 
       if (mock) {
-        showToast(
-          options?.customSuccessToast ?? `Logged ${payload.calories} kcal`,
-          'success'
-        );
+        if (!options?.silentToast) {
+          showToast(
+            options?.customSuccessToast ?? `Logged ${payload.calories} kcal`,
+            'success'
+          );
+        }
         return;
       }
 
@@ -2021,14 +2182,16 @@ export function App() {
           ...prev,
           { localId, queuedAt: new Date().toISOString(), payload },
         ]);
-        showToast('Offline — meal saved locally to retry', 'warning');
+        if (!options?.silentToast) showToast('Offline — meal saved locally to retry', 'warning');
         return;
       }
 
-      showToast(
-        options?.customSuccessToast ?? `Logging ${payload.name}...`,
-        options?.customSuccessToast ? 'success' : 'info'
-      );
+      if (!options?.silentToast) {
+        showToast(
+          options?.customSuccessToast ?? `Logging ${payload.name}...`,
+          options?.customSuccessToast ? 'success' : 'info'
+        );
+      }
 
       inFlightMealsRef.current.set(localId, { previousSnapshot: payload });
       void postNutritionLog(settings.apiUrl, payload)
@@ -2095,11 +2258,13 @@ export function App() {
                 : entry
             )
           );
-          showToast(
-            options?.customSuccessToast ??
-              (res.tab ? `Logged to ${res.tab}` : `Logged ${payload.calories} kcal`),
-            'success'
-          );
+          if (!options?.silentToast) {
+            showToast(
+              options?.customSuccessToast ??
+                (res.tab ? `Logged to ${res.tab}` : `Logged ${payload.calories} kcal`),
+              'success'
+            );
+          }
         })
         .catch((err) => {
           const tracker = inFlightMealsRef.current.get(localId);
@@ -2119,7 +2284,7 @@ export function App() {
                 : entry
             )
           );
-          showToast('Meal sync failed — saved offline to retry', 'warning');
+          if (!options?.silentToast) showToast('Meal sync failed — saved offline to retry', 'warning');
         });
     },
     [
@@ -2422,6 +2587,8 @@ export function App() {
         protein: entry.payload.protein,
         carbs: entry.payload.carbs,
         fat: entry.payload.fat,
+        ...(entry.payload.fiber ? { fiber: entry.payload.fiber } : {}),
+        ...(entry.payload.sodium ? { sodium: entry.payload.sodium } : {}),
         servingLabel: entry.payload.servingLabel,
         source: entry.payload.source,
         barcode: entry.payload.barcode,
@@ -2435,6 +2602,149 @@ export function App() {
       });
     },
     [handleLogMeal, selectedNutritionDate]
+  );
+
+  // Copy a whole day's or a single meal's logged items onto a target date
+  const handleCopyMeals = useCallback(
+    (sourceEntries: NutritionLogEntry[], targetDate: string, label: string) => {
+      if (sourceEntries.length === 0) {
+        showToast('No meals to copy', 'info');
+        return;
+      }
+      const timeLabel = new Date().toLocaleTimeString(undefined, {
+        hour: 'numeric',
+        minute: '2-digit',
+      });
+      sourceEntries.forEach((entry) => {
+        handleLogMeal(
+          {
+            ...entry.payload,
+            entryId: undefined,
+            date: targetDate,
+            time: timeLabel,
+          },
+          { silentCue: true, silentToast: true }
+        );
+      });
+      triggerHaptic(12, settings.hapticsEnabled);
+      showToast(
+        `Copied ${sourceEntries.length} item${sourceEntries.length === 1 ? '' : 's'} to ${label}`,
+        'success'
+      );
+    },
+    [handleLogMeal, settings.hapticsEnabled, showToast]
+  );
+
+  const handleCopyDayMeals = useCallback(
+    (sourceDate: string, targetDate: string) => {
+      const sourceEntries = nutritionLog.filter((e) => e.payload.date === sourceDate);
+      const label = targetDate === getTodayISO() ? 'Today' : targetDate;
+      handleCopyMeals(sourceEntries, targetDate, label);
+    },
+    [handleCopyMeals, nutritionLog]
+  );
+
+  const handleCopyMealToDate = useCallback(
+    (sourceDate: string, meal: MealCategory, targetDate: string) => {
+      const sourceEntries = nutritionLog.filter(
+        (e) => e.payload.date === sourceDate && e.payload.meal === meal
+      );
+      const label = `${meal} on ${targetDate === getTodayISO() ? 'Today' : targetDate}`;
+      handleCopyMeals(sourceEntries, targetDate, label);
+    },
+    [handleCopyMeals, nutritionLog]
+  );
+
+  const handleSetWater = useCallback((dateIso: string, totalOz: number) => {
+    setWaterByDate((prev) => {
+      const next = { ...prev };
+      const safe = Math.max(0, Math.round(totalOz * 10) / 10);
+      if (safe <= 0) {
+        delete next[dateIso];
+      } else {
+        next[dateIso] = safe;
+      }
+      return next;
+    });
+  }, []);
+
+  const handleLogMedication = useCallback(
+    (payload: Omit<MedicationLogPayload, 'type'>) => {
+      triggerHaptic(15, settings.hapticsEnabled);
+      const mock = settings.apiUrl.trim() === '';
+      const entryId = payload.entryId ?? `med-${makeLocalId()}`;
+      const fullPayload: MedicationLogPayload = {
+        ...payload,
+        type: 'medication',
+        entryId,
+      };
+      const newEntry: MedicationLogEntry = {
+        localId: entryId,
+        loggedAt: new Date().toISOString(),
+        payload: fullPayload,
+        status: mock ? 'mock' : 'pending',
+      };
+      setMedicationLog((prev) => [newEntry, ...prev]);
+
+      if (mock) {
+        showToast(`Logged ${fullPayload.medication} ${fullPayload.doseMg} mg`, 'success');
+        return;
+      }
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        enqueueMiscSync(fullPayload);
+        showToast('Offline — dose queued to sync', 'warning');
+        return;
+      }
+      void postMiscSyncPayload(settings.apiUrl, fullPayload)
+        .then(() => {
+          setMedicationLog((prev) =>
+            prev.map((e) => (e.localId === entryId ? { ...e, status: 'synced' } : e))
+          );
+          showToast(`Logged ${fullPayload.medication} ${fullPayload.doseMg} mg`, 'success');
+        })
+        .catch(() => {
+          enqueueMiscSync(fullPayload);
+          showToast('Saved dose offline — will retry online', 'warning');
+        });
+    },
+    [enqueueMiscSync, settings.apiUrl, settings.hapticsEnabled, showToast]
+  );
+
+  const handleDeleteMedication = useCallback(
+    (entry: MedicationLogEntry) => {
+      triggerHaptic(10, settings.hapticsEnabled);
+      const mock = settings.apiUrl.trim() === '';
+      const entryId = entry.payload.entryId ?? entry.localId;
+      setMedicationLog((prev) => prev.filter((m) => m.localId !== entry.localId));
+      // Legacy doses read from the Dashboard summary are hidden locally so sync doesn't re-add them.
+      if (entryId.startsWith('sheet-legacy-')) {
+        saveDeletedMedicationImports([...loadDeletedMedicationImports(), entryId]);
+        showToast('Imported dose removed', 'info');
+        return;
+      }
+      if (mock || entry.status === 'mock') {
+        showToast('Dose removed', 'info');
+        return;
+      }
+      const delPayload = {
+        type: 'delete_medication' as const,
+        entryId: entry.payload.entryId ?? entry.localId,
+        row: entry.row,
+        date: entry.payload.date,
+        medication: entry.payload.medication,
+        doseMg: entry.payload.doseMg,
+      };
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        enqueueMiscSync(delPayload);
+        showToast('Dose removed — deletion queued', 'info');
+        return;
+      }
+      void postMiscSyncPayload(settings.apiUrl, delPayload).catch((err) => {
+        if (!isLegacyUnsupportedEndpointError(err)) enqueueMiscSync(delPayload);
+      });
+      showToast('Dose removed', 'info');
+    },
+    [enqueueMiscSync, settings.apiUrl, settings.hapticsEnabled, showToast]
   );
 
   const handleSaveCustomBarcode = useCallback(
@@ -2527,6 +2837,22 @@ export function App() {
       const temp = nextQueue[idx];
       nextQueue[idx] = nextQueue[swapIdx];
       nextQueue[swapIdx] = temp;
+      queueMutationEpochRef.current += 1;
+      setQueue(nextQueue);
+      pushQueueToCloud(nextQueue);
+    },
+    [pushQueueToCloud, queue]
+  );
+
+  const handleReorderQueue = useCallback(
+    (nextIds: string[]) => {
+      const byId = new Map(queue.map((item) => [item.id, item]));
+      const nextQueue: QueueItem[] = [];
+      for (const id of nextIds) {
+        const item = byId.get(id);
+        if (item) nextQueue.push(item);
+      }
+      if (nextQueue.length !== queue.length) return;
       queueMutationEpochRef.current += 1;
       setQueue(nextQueue);
       pushQueueToCloud(nextQueue);
@@ -2652,6 +2978,8 @@ export function App() {
     activityBurnLog,
     workoutTemplates,
     exercisePrefs,
+    medicationLog,
+    waterByDate,
     setSettings,
     setSavedMeals,
     setCustomBarcodes,
@@ -2662,6 +2990,8 @@ export function App() {
     setActivityBurnLog,
     setWorkoutTemplates,
     setExercisePrefs,
+    setMedicationLog,
+    setWaterByDate,
     pushLibraryToCloud,
     promoteLocalLogsForCloudSync,
     retryOfflineQueue,
@@ -3199,6 +3529,24 @@ export function App() {
     [customBarcodes, pushLibraryToCloud, savedMeals, settings, showToast]
   );
 
+  const handleApplyProteinTarget = useCallback(
+    (nextProtein: number) => {
+      const safeProtein = Math.max(40, Math.round(nextProtein));
+      const updated: AppSettings = { ...settings, proteinTarget: safeProtein };
+      setSettings(updated);
+      saveSettings(updated);
+      if (updated.apiUrl.trim()) {
+        pushLibraryToCloud(savedMeals, customBarcodes, {
+          calorieTarget: updated.calorieTarget,
+          proteinTarget: safeProtein,
+        });
+      }
+      triggerHaptic(14, settings.hapticsEnabled);
+      showToast(`Daily protein target updated to ${safeProtein}g`, 'success');
+    },
+    [customBarcodes, pushLibraryToCloud, savedMeals, settings, showToast]
+  );
+
   const openPlateCalculator = useCallback(
     (weight: number, unit: WeightUnit, onApply: (wt: number, u: WeightUnit) => void) => {
       setPlateCalcState({ open: true, weight, unit, onApply });
@@ -3237,6 +3585,13 @@ export function App() {
       {/* Main Scroll Area */}
       <main className="app-scroll relative flex-1">
         <div className="mx-auto max-w-lg px-3 pb-24 pt-3.5">
+          <Suspense
+            fallback={
+              <div className="flex items-center justify-center py-16 text-xs font-semibold text-zinc-500">
+                Loading…
+              </div>
+            }
+          >
           {activeTab === 'queue' ? (
             <div className="space-y-3.5">
               {isSundayMorning && !dismissedSundayBanner && (
@@ -3384,7 +3739,13 @@ export function App() {
                   </div>
                 </div>
               ) : (
-                queue.map((item, idx) => {
+                <SortableGroup
+                  order={queue.map((q) => q.id)}
+                  onReorder={handleReorderQueue}
+                  className="gap-3.5"
+                  hapticsEnabled={settings.hapticsEnabled}
+                >
+                {queue.map((item, idx) => {
                   const exKey = normalizeExerciseKey(item.exercise);
                   const prevItem = idx > 0 ? queue[idx - 1] : null;
                   const nextItem = idx < queue.length - 1 ? queue[idx + 1] : null;
@@ -3410,8 +3771,8 @@ export function App() {
                       ? `Superset ${letter}2`
                       : undefined;
                   return (
+                    <SortableItem key={item.id} id={item.id}>
                     <QueueCard
-                      key={item.id}
                       item={item}
                       index={idx}
                       totalCount={queue.length}
@@ -3433,8 +3794,10 @@ export function App() {
                       onRemoveItem={handleRemoveQueueItem}
                       onLogSets={(payloads, queueId) => handleLogSets(payloads, queueId)}
                     />
+                    </SortableItem>
                   );
-                })
+                })}
+                </SortableGroup>
               )}
             </div>
           ) : activeTab === 'nutrition' ? (
@@ -3505,6 +3868,13 @@ export function App() {
                 onQuickLogSavedMeal={handleQuickLogSavedMeal}
                 onSaveMeal={handleSaveMeal}
                 onDeleteSavedMeal={handleDeleteSavedMeal}
+                waterByDate={waterByDate}
+                waterTargetOz={settings.waterTargetOz ?? DEFAULT_WATER_TARGET_OZ}
+                fiberTargetG={settings.fiberTargetG ?? DEFAULT_FIBER_TARGET_G}
+                sodiumLimitMg={settings.sodiumLimitMg ?? DEFAULT_SODIUM_LIMIT_MG}
+                onSetWater={handleSetWater}
+                onCopyDayMeals={handleCopyDayMeals}
+                onCopyMealToDate={handleCopyMealToDate}
               />
             </div>
           ) : activeTab === 'stats' ? (
@@ -3522,6 +3892,14 @@ export function App() {
               onRefresh={handleRefresh}
               onCopyRecap={handleCopyRecap}
               onApplyCalorieTarget={handleApplyAdaptiveCalorieTarget}
+              onApplyProteinTarget={handleApplyProteinTarget}
+              medicationLog={medicationLog}
+              medicationName={settings.medicationName}
+              medicationCadenceDays={settings.medicationCadenceDays}
+              fitnessGoal={settings.fitnessGoal}
+              todayIso={todayIso}
+              onLogMedication={handleLogMedication}
+              onDeleteMedication={handleDeleteMedication}
               onSelectDate={(iso) => {
                 triggerHaptic(8, settings.hapticsEnabled);
                 setSelectedNutritionDate(iso);
@@ -3552,6 +3930,7 @@ export function App() {
               onDeleteLift={handleDeleteLift}
             />
           )}
+          </Suspense>
         </div>
       </main>
 
@@ -3603,6 +3982,7 @@ export function App() {
       />
 
       {/* Modals / Sheets */}
+      <Suspense fallback={null}>
       <AddExerciseSheet
         open={showAddSheet}
         initialMode={addExerciseMode}
@@ -3623,6 +4003,7 @@ export function App() {
         onLogExercise={(payload) => handleLogSets([payload])}
         onUpdateExercise={handleUpdateLift}
       />
+      </Suspense>
 
       <WorkoutTemplatesSheet
         open={showTemplatesSheet}
@@ -3646,6 +4027,7 @@ export function App() {
         onApplyWeight={plateCalcState.onApply}
       />
 
+      <Suspense fallback={null}>
       <AddMealSheet
         open={showAddMeal}
         initialMode={addMealMode}
@@ -3656,9 +4038,11 @@ export function App() {
         geminiApiKey={settings.geminiApiKey}
         soundEnabled={settings.soundEnabled}
         hapticsEnabled={settings.hapticsEnabled}
+        initialSharedText={sharedMealText}
         onClose={() => {
           setShowAddMeal(false);
           setEditingMealEntry(null);
+          setSharedMealText('');
         }}
         onOpenSettings={() => setShowSettings(true)}
         onLogMeal={handleLogMeal}
@@ -3668,6 +4052,7 @@ export function App() {
         onQuickLogSavedMeal={handleQuickLogSavedMeal}
         onDeleteSavedMeal={handleDeleteSavedMeal}
       />
+      </Suspense>
 
       <MovementSheet
         open={showMovementSheet}

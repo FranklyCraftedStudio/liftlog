@@ -57,6 +57,8 @@ interface AddMealSheetProps {
   geminiApiKey: string;
   soundEnabled?: boolean;
   hapticsEnabled: boolean;
+  /** Optional text shared into the app via the PWA share target / shortcut. */
+  initialSharedText?: string;
   onClose: () => void;
   onOpenSettings: () => void;
   onLogMeal: (payload: NutritionLogPayload) => void;
@@ -98,6 +100,7 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
   geminiApiKey,
   soundEnabled = true,
   hapticsEnabled,
+  initialSharedText,
   onClose,
   onOpenSettings,
   onLogMeal,
@@ -138,6 +141,8 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
   const [protein, setProtein] = useState<number>(0);
   const [carbs, setCarbs] = useState<number>(0);
   const [fat, setFat] = useState<number>(0);
+  const [fiber, setFiber] = useState<number>(0);
+  const [sodium, setSodium] = useState<number>(0);
   const [servingLabel, setServingLabel] = useState('1 serving');
   const [notes, setNotes] = useState('');
   const [source, setSource] = useState<NutritionSource>(
@@ -300,6 +305,8 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
         setProtein(p.protein);
         setCarbs(p.carbs);
         setFat(p.fat);
+        setFiber(p.fiber ?? 0);
+        setSodium(p.sodium ?? 0);
         setServingLabel(p.servingLabel);
         setNotes(p.notes);
         setScannedList([]);
@@ -312,6 +319,8 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
         setProtein(0);
         setCarbs(0);
         setFat(0);
+        setFiber(0);
+        setSodium(0);
         setServingLabel('1 serving');
         setNotes('');
         setScannedList([]);
@@ -334,6 +343,17 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
       setShowFoodSuggestions(false);
     }
   }, [open, initialMode, editingEntry]);
+
+  // PWA share-target / shortcut text: open in Describe mode prefilled with the shared text
+  useEffect(() => {
+    if (open && initialSharedText && initialSharedText.trim() && !editingEntry) {
+      setMode('text');
+      setSource('text');
+      setMealDescription(initialSharedText.trim());
+      setShowScanner(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialSharedText]);
 
   // Keep combined meal totals, portion summary, notes, and default meal label synced with scannedList
   useEffect(() => {
@@ -559,6 +579,8 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
     setProtein(0);
     setCarbs(0);
     setFat(0);
+    setFiber(0);
+    setSodium(0);
     setServingLabel('1 serving');
     setNotes('');
     setMealDescription('');
@@ -714,6 +736,8 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
       });
     }
 
+    const cleanFiber = Math.max(0, round1(fiber));
+    const cleanSodium = Math.max(0, Math.round(sodium));
     const payload: NutritionLogPayload = {
       type: 'nutrition',
       entryId: editingEntry?.payload.entryId ?? editingEntry?.localId,
@@ -725,6 +749,8 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
       protein: cleanPro,
       carbs: cleanCarbs,
       fat: cleanFat,
+      ...(cleanFiber > 0 ? { fiber: cleanFiber } : {}),
+      ...(cleanSodium > 0 ? { sodium: cleanSodium } : {}),
       servingLabel: cleanServing,
       source,
       barcode: scannedList.length === 1 ? scannedList[0].barcode : editingEntry?.payload.barcode,
@@ -1692,6 +1718,52 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                         onFocus={(e) => e.currentTarget.select()}
                         onChange={(e) => setFat(Math.max(0, Number(e.target.value) || 0))}
                         className="mt-0.5 w-full bg-transparent text-xl font-extrabold tabular-nums text-white outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Optional micronutrients for hydration / fiber / sodium tracking */}
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/70 p-2.5">
+                      <label
+                        htmlFor="macro-fiber"
+                        className="block text-[10px] font-bold uppercase tracking-wider text-lime-400"
+                      >
+                        Fiber (g) <span className="font-semibold text-zinc-500">optional</span>
+                      </label>
+                      <input
+                        id="macro-fiber"
+                        type="number"
+                        inputMode="decimal"
+                        step="any"
+                        min={0}
+                        max={300}
+                        value={fiber || ''}
+                        placeholder="0"
+                        onFocus={(e) => e.currentTarget.select()}
+                        onChange={(e) => setFiber(Math.max(0, Number(e.target.value) || 0))}
+                        className="mt-0.5 w-full bg-transparent text-base font-bold tabular-nums text-lime-200 outline-none placeholder:text-zinc-600"
+                      />
+                    </div>
+                    <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/70 p-2.5">
+                      <label
+                        htmlFor="macro-sodium"
+                        className="block text-[10px] font-bold uppercase tracking-wider text-rose-300"
+                      >
+                        Sodium (mg) <span className="font-semibold text-zinc-500">optional</span>
+                      </label>
+                      <input
+                        id="macro-sodium"
+                        type="number"
+                        inputMode="numeric"
+                        step="10"
+                        min={0}
+                        max={20000}
+                        value={sodium || ''}
+                        placeholder="0"
+                        onFocus={(e) => e.currentTarget.select()}
+                        onChange={(e) => setSodium(Math.max(0, Number(e.target.value) || 0))}
+                        className="mt-0.5 w-full bg-transparent text-base font-bold tabular-nums text-rose-200 outline-none placeholder:text-zinc-600"
                       />
                     </div>
                   </div>

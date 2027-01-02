@@ -21,6 +21,7 @@ import type {
   WeightLogEntry,
 } from '../types';
 import { formatDayHeading, round1 } from '../utils/date';
+import { SortableGroup, SortableItem } from './Sortable';
 
 interface SessionLogViewProps {
   entries: SessionLogEntry[];
@@ -225,12 +226,10 @@ export const SessionLogView: React.FC<SessionLogViewProps> = ({
               </p>
             </div>
           ) : (
-            <div className="space-y-3">
+            <SortableGroup scope="session-day-cards" className="gap-3">
               {allDayGroups.map((day) => (
-                <section
-                  key={day.date}
-                  className="space-y-3 rounded-2xl border border-zinc-800/90 bg-zinc-900/90 p-3.5"
-                >
+                <SortableItem key={day.date} id={day.date}>
+                <section className="space-y-3 rounded-2xl border border-zinc-800/90 bg-zinc-900/90 p-3.5">
                   {/* Day Header */}
                   <div className="flex items-start justify-between gap-2 border-b border-zinc-800/80 pb-2.5">
                     <div>
@@ -386,8 +385,9 @@ export const SessionLogView: React.FC<SessionLogViewProps> = ({
                     </div>
                   )}
                 </section>
+                </SortableItem>
               ))}
-            </div>
+            </SortableGroup>
           )}
         </>
       ) : (
@@ -448,7 +448,7 @@ export const SessionLogView: React.FC<SessionLogViewProps> = ({
               </p>
             </div>
           ) : (
-            <div className="space-y-2.5">
+            <SortableGroup scope="session-workout-entries" className="gap-2.5">
               {entries.map((entry) => {
                 const dotClass =
                   entry.status === 'synced'
@@ -474,10 +474,8 @@ export const SessionLogView: React.FC<SessionLogViewProps> = ({
                       : 'text-amber-300';
 
                 return (
-                  <article
-                    key={entry.localId}
-                    className="rounded-2xl border border-zinc-800/90 bg-zinc-900/90 p-3.5"
-                  >
+                  <SortableItem key={entry.localId} id={entry.localId}>
+                  <article className="rounded-2xl border border-zinc-800/90 bg-zinc-900/90 p-3.5">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="mb-1 flex flex-wrap items-center gap-1.5">
@@ -549,9 +547,10 @@ export const SessionLogView: React.FC<SessionLogViewProps> = ({
                       </p>
                     )}
                   </article>
+                  </SortableItem>
                 );
               })}
-            </div>
+            </SortableGroup>
           )}
         </>
       )}

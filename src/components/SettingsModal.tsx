@@ -14,7 +14,16 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import { DEFAULT_API_URL, DEFAULT_BODY_WEIGHT_LB, REST_PRESETS } from '../config';
+import {
+  DEFAULT_API_URL,
+  DEFAULT_BODY_WEIGHT_LB,
+  DEFAULT_FIBER_TARGET_G,
+  DEFAULT_MEDICATION_CADENCE_DAYS,
+  DEFAULT_MEDICATION_NAME,
+  DEFAULT_SODIUM_LIMIT_MG,
+  DEFAULT_WATER_TARGET_OZ,
+  REST_PRESETS,
+} from '../config';
 import type { AppSettings } from '../types';
 import { useModalBackHandler } from '../utils/backStack';
 import { playRestCompleteCue, triggerHaptic, unlockAudio } from '../utils/feedback';
@@ -69,6 +78,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [showMedicationTracking, setShowMedicationTracking] = useState(
     Boolean(settings.showMedicationTracking)
   );
+  const [waterTargetOz, setWaterTargetOz] = useState(
+    settings.waterTargetOz ?? DEFAULT_WATER_TARGET_OZ
+  );
+  const [fiberTargetG, setFiberTargetG] = useState(
+    settings.fiberTargetG ?? DEFAULT_FIBER_TARGET_G
+  );
+  const [sodiumLimitMg, setSodiumLimitMg] = useState(
+    settings.sodiumLimitMg ?? DEFAULT_SODIUM_LIMIT_MG
+  );
+  const [medicationName, setMedicationName] = useState(
+    settings.medicationName ?? DEFAULT_MEDICATION_NAME
+  );
+  const [medicationCadenceDays, setMedicationCadenceDays] = useState(
+    settings.medicationCadenceDays ?? DEFAULT_MEDICATION_CADENCE_DAYS
+  );
 
   useModalBackHandler(open, onClose);
 
@@ -85,6 +109,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setSoundEnabled(settings.soundEnabled);
       setHapticsEnabled(settings.hapticsEnabled);
       setShowMedicationTracking(Boolean(settings.showMedicationTracking));
+      setWaterTargetOz(settings.waterTargetOz ?? DEFAULT_WATER_TARGET_OZ);
+      setFiberTargetG(settings.fiberTargetG ?? DEFAULT_FIBER_TARGET_G);
+      setSodiumLimitMg(settings.sodiumLimitMg ?? DEFAULT_SODIUM_LIMIT_MG);
+      setMedicationName(settings.medicationName ?? DEFAULT_MEDICATION_NAME);
+      setMedicationCadenceDays(settings.medicationCadenceDays ?? DEFAULT_MEDICATION_CADENCE_DAYS);
     }
   }, [open, settings]);
 
@@ -109,6 +138,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       soundEnabled,
       hapticsEnabled,
       showMedicationTracking,
+      waterTargetOz:
+        waterTargetOz >= 16 && waterTargetOz <= 400
+          ? Math.round(waterTargetOz)
+          : DEFAULT_WATER_TARGET_OZ,
+      fiberTargetG:
+        fiberTargetG >= 5 && fiberTargetG <= 120
+          ? Math.round(fiberTargetG)
+          : DEFAULT_FIBER_TARGET_G,
+      sodiumLimitMg:
+        sodiumLimitMg >= 500 && sodiumLimitMg <= 8000
+          ? Math.round(sodiumLimitMg)
+          : DEFAULT_SODIUM_LIMIT_MG,
+      medicationName: medicationName.trim() || DEFAULT_MEDICATION_NAME,
+      medicationCadenceDays:
+        medicationCadenceDays >= 1 && medicationCadenceDays <= 30
+          ? Math.round(medicationCadenceDays)
+          : DEFAULT_MEDICATION_CADENCE_DAYS,
       fitnessGoal: settings.fitnessGoal,
       onboardingCompleted: true,
     });
@@ -439,6 +485,70 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 />
               </div>
             </div>
+
+            <div className="mt-2 grid grid-cols-3 gap-2">
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-2.5">
+                <label
+                  htmlFor="water-target"
+                  className="block text-[10px] font-bold uppercase tracking-wider text-sky-400"
+                >
+                  Water (oz)
+                </label>
+                <input
+                  id="water-target"
+                  type="number"
+                  inputMode="numeric"
+                  min={16}
+                  max={400}
+                  step="any"
+                  value={waterTargetOz}
+                  onChange={(e) => setWaterTargetOz(Number(e.target.value) || 0)}
+                  className="mt-0.5 w-full bg-transparent text-base font-extrabold tabular-nums text-sky-300 outline-none"
+                />
+              </div>
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-2.5">
+                <label
+                  htmlFor="fiber-target"
+                  className="block text-[10px] font-bold uppercase tracking-wider text-lime-400"
+                >
+                  Fiber (g)
+                </label>
+                <input
+                  id="fiber-target"
+                  type="number"
+                  inputMode="numeric"
+                  min={5}
+                  max={120}
+                  step="any"
+                  value={fiberTargetG}
+                  onChange={(e) => setFiberTargetG(Number(e.target.value) || 0)}
+                  className="mt-0.5 w-full bg-transparent text-base font-extrabold tabular-nums text-lime-300 outline-none"
+                />
+              </div>
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-2.5">
+                <label
+                  htmlFor="sodium-target"
+                  className="block text-[10px] font-bold uppercase tracking-wider text-rose-300"
+                >
+                  Sodium (mg)
+                </label>
+                <input
+                  id="sodium-target"
+                  type="number"
+                  inputMode="numeric"
+                  min={500}
+                  max={8000}
+                  step="50"
+                  value={sodiumLimitMg}
+                  onChange={(e) => setSodiumLimitMg(Number(e.target.value) || 0)}
+                  className="mt-0.5 w-full bg-transparent text-base font-extrabold tabular-nums text-rose-200 outline-none"
+                />
+              </div>
+            </div>
+            <p className="mt-1.5 text-[11px] leading-relaxed text-zinc-500">
+              Hydration &amp; fiber/sodium totals use these daily targets. Fiber and sodium are
+              logged per meal (optional fields in the manual meal form).
+            </p>
           </div>
 
           {/* Default Rest Timer */}
@@ -541,6 +651,46 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 />
               </span>
             </button>
+
+            {showMedicationTracking && (
+              <div className="grid grid-cols-2 gap-2 rounded-xl border border-zinc-800 bg-zinc-950/70 p-2.5">
+                <div>
+                  <label
+                    htmlFor="med-name"
+                    className="block text-[10px] font-bold uppercase tracking-wider text-sky-400"
+                  >
+                    Medication Name
+                  </label>
+                  <input
+                    id="med-name"
+                    type="text"
+                    value={medicationName}
+                    onChange={(e) => setMedicationName(e.target.value)}
+                    placeholder={DEFAULT_MEDICATION_NAME}
+                    className="mt-1 min-h-[38px] w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 text-xs font-bold text-white placeholder:text-zinc-500 focus:border-sky-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="med-cadence"
+                    className="block text-[10px] font-bold uppercase tracking-wider text-sky-400"
+                  >
+                    Dose Interval (days)
+                  </label>
+                  <input
+                    id="med-cadence"
+                    type="number"
+                    inputMode="numeric"
+                    min={1}
+                    max={30}
+                    step={1}
+                    value={medicationCadenceDays}
+                    onChange={(e) => setMedicationCadenceDays(Number(e.target.value) || 0)}
+                    className="mt-1 min-h-[38px] w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 text-xs font-bold tabular-nums text-white focus:border-sky-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+            )}
 
             <button
               type="button"

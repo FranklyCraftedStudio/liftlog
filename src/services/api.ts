@@ -4,6 +4,8 @@ import type {
   ActivityDeletePayload,
   LogSetPayload,
   LogSetResponse,
+  MedicationDeletePayload,
+  MedicationLogPayload,
   MiscSyncPayload,
   NutritionDeletePayload,
   NutritionLogPayload,
@@ -51,9 +53,78 @@ function appendSecretQueryParam(url: string, apiSecret?: string): string {
   return `${url}${sep}token=${encodeURIComponent(token)}`;
 }
 
+/**
+ * Preferred read transport: POST `{ action: 'fetch', token }` with text/plain body.
+ * Keeps the API secret out of URLs/logs/history and works even when the deployment is
+ * locked down. Falls back to legacy GET `?token=` for older Code.gs deployments.
+ */
+async function fetchSyncData(
+  trimmedUrl: string,
+  token: string,
+  signal: AbortSignal,
+  forceGet = false
+): Promise<Partial<QueueApiResponse> & { ok?: boolean; error?: string }> {
+  const validate = (data: Partial<QueueApiResponse> & { ok?: boolean; error?: string }) => {
+    if (data.ok === false && data.error) {
+      throw new Error(data.error);
+    }
+    return data;
+  };
+
+  if (!forceGet) {
+    try {
+      const body = token ? { action: 'fetch', token } : { action: 'fetch' };
+      const res = await fetch(trimmedUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(body),
+        redirect: 'follow',
+        signal,
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status} while fetching queue`);
+      }
+      const data = (await res.json()) as Partial<QueueApiResponse> & {
+        ok?: boolean;
+        error?: string;
+      };
+      if (data && data.ok === false && typeof data.error === 'string' && /unauthorized/i.test(data.error)) {
+        throw new Error(data.error);
+      }
+      // Older Code.gs deployments reply `{ ok:false, error:'Missing required field: exercise' }`
+      const looksLikeSyncPayload =
+        Array.isArray(data?.queue) ||
+        Array.isArray(data?.exercises) ||
+        typeof data?.schemaVersion === 'number';
+      if (looksLikeSyncPayload) return validate(data);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/unauthorized/i.test(msg)) throw err;
+      // Network / unsupported POST action -> try legacy GET below
+    }
+  }
+
+  const requestUrl = appendSecretQueryParam(trimmedUrl, token);
+  const res = await fetch(requestUrl, {
+    method: 'GET',
+    redirect: 'follow',
+    signal,
+  });
+
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} while fetching queue`);
+  }
+
+  const data = (await res.json()) as Partial<QueueApiResponse> & {
+    ok?: boolean;
+    error?: string;
+  };
+  return validate(data);
+}
+
 export async function fetchQueueAndExercises(
   apiUrl: string,
-  options?: { apiSecret?: string }
+  options?: { apiSecret?: string; forceGet?: boolean }
 ): Promise<QueueApiResponse> {
   const trimmed = apiUrl.trim();
   if (!trimmed) {
@@ -68,24 +139,8 @@ export async function fetchQueueAndExercises(
   const timeout = window.setTimeout(() => controller.abort(), 15000);
 
   try {
-    const requestUrl = appendSecretQueryParam(trimmed, options?.apiSecret);
-    const res = await fetch(requestUrl, {
-      method: 'GET',
-      redirect: 'follow',
-      signal: controller.signal,
-    });
-
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status} while fetching queue`);
-    }
-
-    const data = (await res.json()) as Partial<QueueApiResponse> & {
-      ok?: boolean;
-      error?: string;
-    };
-    if (data.ok === false && data.error) {
-      throw new Error(data.error);
-    }
+    const token = (options?.apiSecret ?? loadSettings().apiSecret ?? '').trim();
+    const data = await fetchSyncData(trimmed, token, controller.signal, options?.forceGet);
 
     const rawQueue = Array.isArray(data.queue)
       ? data.queue.map((item, idx) => normalizeQueueItem(item, idx))
@@ -137,6 +192,7 @@ export async function fetchQueueAndExercises(
           : undefined,
       targets,
       history: data.history && typeof data.history === 'object' ? data.history : undefined,
+      medications: Array.isArray(data.medications) ? data.medications : undefined,
     };
   } finally {
     window.clearTimeout(timeout);
@@ -221,6 +277,20 @@ export function postActivityBurn(
   return postAppsScriptJson(apiUrl, payload, 'logging workout burn');
 }
 
+export function postMedicationLog(
+  apiUrl: string,
+  payload: MedicationLogPayload
+): Promise<LogSetResponse> {
+  return postAppsScriptJson(apiUrl, payload, 'logging medication dose');
+}
+
+export function postMedicationDelete(
+  apiUrl: string,
+  payload: MedicationDeletePayload
+): Promise<LogSetResponse> {
+  return postAppsScriptJson(apiUrl, payload, 'deleting medication dose');
+}
+
 export function postNutritionUpdate(
   apiUrl: string,
   payload: NutritionUpdatePayload
@@ -281,6 +351,10 @@ export function postMiscSyncPayload(
       return postStepsLog(apiUrl, payload);
     case 'activity':
       return postActivityBurn(apiUrl, payload);
+    case 'medication':
+      return postMedicationLog(apiUrl, payload);
+    case 'delete_medication':
+      return postMedicationDelete(apiUrl, payload);
     case 'update_nutrition':
       return postNutritionUpdate(apiUrl, payload);
     case 'delete_nutrition':

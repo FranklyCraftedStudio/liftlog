@@ -13,6 +13,16 @@ export const DEFAULT_PROTEIN_TARGET = 150;
 
 export const DEFAULT_BODY_WEIGHT_LB = 180;
 
+export const DEFAULT_WATER_TARGET_OZ = 100;
+
+export const DEFAULT_FIBER_TARGET_G = 30;
+
+export const DEFAULT_SODIUM_LIMIT_MG = 2300;
+
+export const DEFAULT_MEDICATION_NAME = 'Retatrutide';
+
+export const DEFAULT_MEDICATION_CADENCE_DAYS = 7;
+
 export const MEAL_CATEGORIES = ['Breakfast', 'Lunch', 'Dinner', 'Snack'] as const;
 
 export const REST_PRESETS = [
@@ -51,6 +61,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   soundEnabled: true,
   hapticsEnabled: true,
   showMedicationTracking: false,
+  waterTargetOz: DEFAULT_WATER_TARGET_OZ,
+  fiberTargetG: DEFAULT_FIBER_TARGET_G,
+  sodiumLimitMg: DEFAULT_SODIUM_LIMIT_MG,
+  medicationName: DEFAULT_MEDICATION_NAME,
+  medicationCadenceDays: DEFAULT_MEDICATION_CADENCE_DAYS,
   fitnessGoal: 'maintain',
   onboardingCompleted: false,
 };
@@ -79,6 +94,9 @@ export const STORAGE_KEYS = {
   activityBurnLog: 'liftlog_activity_burn_v1',
   statsCache: 'liftlog_stats_cache_v1',
   lastSyncAt: 'liftlog_last_sync_v1',
+  medicationLog: 'liftlog_medication_log_v1',
+  deletedMedicationImports: 'liftlog_deleted_med_imports_v1',
+  waterByDate: 'liftlog_water_by_date_v1',
 } as const;
 
 export const ACTIVITY_BURN_KINDS = [

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Barcode,
   Bookmark,
   BookmarkCheck,
@@ -10,9 +11,11 @@ import {
   ChevronRight,
   CloudUpload,
   Copy,
+  Droplet,
   Dumbbell,
   Flame,
   Footprints,
+  Leaf,
   PenLine,
   Plus,
   Scale,
@@ -24,6 +27,9 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_BODY_WEIGHT_LB,
+  DEFAULT_FIBER_TARGET_G,
+  DEFAULT_SODIUM_LIMIT_MG,
+  DEFAULT_WATER_TARGET_OZ,
   getMuscleBadgeStyle,
   getTodayISO,
   STORAGE_KEYS,
@@ -31,12 +37,14 @@ import {
 import type {
   ActivityBurnEntry,
   DailyNutritionStat,
+  MealCategory,
   NutritionLogEntry,
   NutritionSource,
   SavedMeal,
   SessionLogEntry,
   WeightLogEntry,
 } from '../types';
+import { buildMealProteinChips, getHydrationStatus } from '../utils/bodycomp';
 import {
   buildWeekStripDates,
   formatDateBarLabel,
@@ -46,6 +54,7 @@ import {
 import { triggerHaptic } from '../utils/feedback';
 import type { AddMealInitialMode } from './AddMealSheet';
 import { NumberStepper } from './NumberStepper';
+import { SortableGroup, SortableItem } from './Sortable';
 
 interface NutritionViewProps {
   entries: NutritionLogEntry[];
@@ -80,6 +89,13 @@ interface NutritionViewProps {
   onQuickLogSavedMeal: (saved: SavedMeal, multiplier?: number) => void;
   onSaveMeal: (mealData: Omit<SavedMeal, 'id' | 'createdAt' | 'useCount'>) => void;
   onDeleteSavedMeal: (id: string) => void;
+  waterByDate?: Record<string, number>;
+  waterTargetOz?: number;
+  fiberTargetG?: number;
+  sodiumLimitMg?: number;
+  onSetWater?: (dateIso: string, totalOz: number) => void;
+  onCopyDayMeals?: (sourceDate: string, targetDate: string) => void;
+  onCopyMealToDate?: (sourceDate: string, meal: MealCategory, targetDate: string) => void;
 }
 
 const SOURCE_LABELS: Record<NutritionSource, string> = {
@@ -125,10 +141,21 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
   onQuickLogSavedMeal,
   onSaveMeal,
   onDeleteSavedMeal,
+  waterByDate = {},
+  waterTargetOz = DEFAULT_WATER_TARGET_OZ,
+  fiberTargetG = DEFAULT_FIBER_TARGET_G,
+  sodiumLimitMg = DEFAULT_SODIUM_LIMIT_MG,
+  onSetWater,
+  onCopyDayMeals,
+  onCopyMealToDate,
 }) => {
   const today = getTodayISO();
   const isViewingToday = selectedDate === today;
+  const yesterdayIso = shiftIsoDate(today, -1);
+  const previousDayIso = shiftIsoDate(selectedDate, -1);
   const todayEntries = entries.filter((e) => e.payload.date === selectedDate);
+  const yesterdayEntries = entries.filter((e) => e.payload.date === yesterdayIso);
+  const previousDayEntries = entries.filter((e) => e.payload.date === previousDayIso);
   const dayWorkouts = sessionEntries.filter((s) => s.payload.date === selectedDate);
   const dayWeightEntry = weightLog.find((w) => w.date === selectedDate) ?? null;
   const displayWeight = dayWeightEntry ?? latestWeight;
@@ -190,14 +217,18 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
       protein: acc.protein + e.payload.protein,
       carbs: acc.carbs + e.payload.carbs,
       fat: acc.fat + e.payload.fat,
+      fiber: acc.fiber + (e.payload.fiber ?? 0),
+      sodium: acc.sodium + (e.payload.sodium ?? 0),
     }),
-    { calories: 0, protein: 0, carbs: 0, fat: 0 }
+    { calories: 0, protein: 0, carbs: 0, fat: 0, fiber: 0, sodium: 0 }
   );
   const localTotals = {
     calories: Math.round(rawLocalTotals.calories),
     protein: round1(rawLocalTotals.protein),
     carbs: round1(rawLocalTotals.carbs),
     fat: round1(rawLocalTotals.fat),
+    fiber: round1(rawLocalTotals.fiber),
+    sodium: Math.round(rawLocalTotals.sodium),
   };
 
   const useSheetFallback =
@@ -209,8 +240,17 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
         protein: sheetDaySummary.protein,
         carbs: sheetDaySummary.carbs,
         fat: sheetDaySummary.fat,
+        fiber: 0,
+        sodium: 0,
       }
     : localTotals;
+
+  const mealProteinChips = buildMealProteinChips(entries, selectedDate, proteinTarget);
+  const waterConsumedOz = waterByDate[selectedDate] ?? 0;
+  const hydration = getHydrationStatus(waterConsumedOz, waterTargetOz);
+  const fiberPct = Math.min(100, Math.round((totals.fiber / Math.max(1, fiberTargetG)) * 100));
+  const sodiumPct = Math.min(100, Math.round((totals.sodium / Math.max(1, sodiumLimitMg)) * 100));
+  const sodiumOver = totals.sodium > sodiumLimitMg;
 
   // Burned calories (daily steps + logged workouts) are tracked separately and not added to the food calorie counter
   const workoutCaloriesBurned = todayActivities.reduce(
@@ -237,8 +277,9 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
   };
 
   return (
-    <div className="space-y-3.5">
+    <SortableGroup scope="nutrition-cards" className="gap-3.5" hapticsEnabled={hapticsEnabled}>
       {/* Multi-Day Navigator + 7-Day Strip + Calendar Picker */}
+      <SortableItem id="date-nav">
       <div className="space-y-2 rounded-2xl border border-zinc-800/90 bg-zinc-900/90 p-2.5">
         <div className="flex items-center justify-between gap-1.5">
           <button
@@ -342,10 +383,60 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
             );
           })}
         </div>
+
+        {/* Quick copy actions */}
+        {onCopyDayMeals &&
+          (isViewingToday
+            ? yesterdayEntries.length > 0
+            : previousDayEntries.length > 0 || todayEntries.length > 0) && (
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              {isViewingToday && yesterdayEntries.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic(10, hapticsEnabled);
+                    onCopyDayMeals(yesterdayIso, today);
+                  }}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 text-[11px] font-extrabold text-emerald-300 transition active:scale-95"
+                >
+                  <Copy className="h-3 w-3" />
+                  <span>Copy yesterday ({yesterdayEntries.length})</span>
+                </button>
+              )}
+              {!isViewingToday && previousDayEntries.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic(10, hapticsEnabled);
+                    onCopyDayMeals(previousDayIso, selectedDate);
+                  }}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 text-[11px] font-bold text-zinc-300 transition active:scale-95"
+                >
+                  <Copy className="h-3 w-3" />
+                  <span>Copy previous day ({previousDayEntries.length})</span>
+                </button>
+              )}
+              {!isViewingToday && todayEntries.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic(10, hapticsEnabled);
+                    onCopyDayMeals(selectedDate, today);
+                  }}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 text-[11px] font-extrabold text-emerald-300 transition active:scale-95"
+                >
+                  <Copy className="h-3 w-3" />
+                  <span>Copy this day → Today ({todayEntries.length})</span>
+                </button>
+              )}
+            </div>
+          )}
       </div>
+      </SortableItem>
 
       {/* Pending Offline Sync Banner */}
       {pendingCount > 0 && (
+        <SortableItem id="pending-banner">
         <div className="flex items-center justify-between gap-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3">
           <div className="min-w-0">
             <p className="text-sm font-bold text-amber-300">
@@ -363,9 +454,11 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
             <span>{isRetrying ? 'Syncing...' : 'Retry Sync'}</span>
           </button>
         </div>
+        </SortableItem>
       )}
 
       {/* BitePal-inspired Hero Calorie Ring & Macro Dashboard */}
+      <SortableItem id="calorie-hero">
       <section className="rounded-3xl border border-zinc-800/90 bg-gradient-to-b from-zinc-900 to-zinc-900/90 p-4 shadow-xl shadow-black/40">
         <div className="flex items-center gap-4">
           {/* Circular Calorie Budget Ring (Tap to swap between kcal left and kcal eaten) */}
@@ -524,9 +617,233 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Per-Meal Protein Distribution Chips */}
+        <div className="mt-3.5 grid grid-cols-4 gap-1.5 border-t border-zinc-800/80 pt-2.5">
+          {mealProteinChips.map((chip) => (
+            <div
+              key={chip.meal}
+              className={`rounded-xl border px-1.5 py-1.5 text-center ${
+                chip.hit
+                  ? 'border-emerald-500/40 bg-emerald-500/10'
+                  : 'border-zinc-800 bg-zinc-950/70'
+              }`}
+            >
+              <div className="flex items-center justify-center gap-0.5">
+                <p className="text-[9px] font-bold uppercase tracking-wide text-zinc-400">
+                  {chip.meal}
+                </p>
+                {chip.hit && <Check className="h-2.5 w-2.5 text-emerald-400" strokeWidth={3} />}
+              </div>
+              <p
+                className={`mt-0.5 text-[11px] font-extrabold tabular-nums ${
+                  chip.hit ? 'text-emerald-300' : 'text-zinc-200'
+                }`}
+              >
+                {Math.round(chip.protein)}
+                <span className="font-semibold text-zinc-500">/{chip.target}g</span>
+              </p>
+            </div>
+          ))}
+        </div>
+        <p className="mt-1.5 text-center text-[10px] text-zinc-500">
+          Per-meal protein anchors · {proteinTarget}g daily target split across 4 meals
+        </p>
       </section>
+      </SortableItem>
+
+      {/* Log Food Card */}
+      <SortableItem id="log-food">
+      <section className="relative overflow-hidden rounded-2xl border border-emerald-500/35 bg-gradient-to-b from-emerald-500/12 via-zinc-900/95 to-zinc-900/95 p-3.5 shadow-lg shadow-black/30">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="flex h-8 w-8 items-center justify-center rounded-xl border border-emerald-500/35 bg-emerald-500/15 text-emerald-300">
+              <Utensils className="h-4 w-4" />
+            </span>
+            <div>
+              <h2 className="text-sm font-extrabold tracking-tight text-white">Log Food</h2>
+              <p className="text-[11px] text-zinc-400">
+                {isViewingToday ? 'Add a meal to today' : `Add a meal to ${dateInfo.dateText}`}
+              </p>
+            </div>
+          </div>
+          <span className="rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-emerald-300">
+            {todayEntries.length} logged
+          </span>
+        </div>
+
+        <div className="mt-3 grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => onOpenAddMeal('photo')}
+            className="flex min-h-[64px] items-center gap-2.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-left transition hover:border-emerald-400/60 hover:bg-emerald-500/15 active:scale-[0.98]"
+          >
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-300">
+              <Camera className="h-4.5 w-4.5" />
+            </span>
+            <span className="min-w-0">
+              <span className="block text-xs font-extrabold text-emerald-100">Photo</span>
+              <span className="block text-[10px] leading-tight text-emerald-200/60">
+                Snap or upload
+              </span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onOpenAddMeal('barcode')}
+            className="flex min-h-[64px] items-center gap-2.5 rounded-xl border border-zinc-800 bg-zinc-950/80 px-3 py-2 text-left transition hover:border-amber-500/45 hover:bg-zinc-900 active:scale-[0.98]"
+          >
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-300">
+              <Barcode className="h-4.5 w-4.5" />
+            </span>
+            <span className="min-w-0">
+              <span className="block text-xs font-extrabold text-zinc-100">Barcode</span>
+              <span className="block text-[10px] leading-tight text-zinc-500">
+                Scan a package
+              </span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onOpenAddMeal('search')}
+            className="flex min-h-[64px] items-center gap-2.5 rounded-xl border border-zinc-800 bg-zinc-950/80 px-3 py-2 text-left transition hover:border-emerald-500/45 hover:bg-zinc-900 active:scale-[0.98]"
+          >
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-300">
+              <Search className="h-4.5 w-4.5" />
+            </span>
+            <span className="min-w-0">
+              <span className="block text-xs font-extrabold text-zinc-100">Search</span>
+              <span className="block text-[10px] leading-tight text-zinc-500">
+                Look up a food
+              </span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onOpenAddMeal('text')}
+            className="flex min-h-[64px] items-center gap-2.5 rounded-xl border border-zinc-800 bg-zinc-950/80 px-3 py-2 text-left transition hover:border-sky-500/45 hover:bg-zinc-900 active:scale-[0.98]"
+          >
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-sky-500/15 text-sky-300">
+              <Sparkles className="h-4.5 w-4.5" />
+            </span>
+            <span className="min-w-0">
+              <span className="block text-xs font-extrabold text-zinc-100">Describe</span>
+              <span className="block text-[10px] leading-tight text-zinc-500">
+                Type what you ate
+              </span>
+            </span>
+          </button>
+        </div>
+      </section>
+      </SortableItem>
+
+      {/* Hydration, Fiber & Sodium Tracker */}
+      <SortableItem id="hydration">
+      <section className="rounded-2xl border border-zinc-800/90 bg-zinc-900/90 p-3.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-sky-300">
+            <Droplet className="h-3.5 w-3.5 text-sky-400" />
+            Hydration
+          </span>
+          <span className="text-xs font-extrabold tabular-nums text-sky-200">
+            {hydration.consumedOz} <span className="text-[10px] font-semibold text-zinc-500">/ {hydration.targetOz} oz</span>
+          </span>
+        </div>
+        <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-zinc-800">
+          <div
+            className="h-full rounded-full bg-sky-500 transition-all duration-300"
+            style={{ width: `${hydration.pct}%` }}
+          />
+        </div>
+        {onSetWater && (
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+            {[8, 16, 24].map((oz) => (
+              <button
+                key={oz}
+                type="button"
+                onClick={() => {
+                  triggerHaptic(8, hapticsEnabled);
+                  onSetWater(selectedDate, waterConsumedOz + oz);
+                }}
+                className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-sky-500/30 bg-sky-500/10 px-2.5 text-[11px] font-extrabold text-sky-200 transition active:scale-95"
+              >
+                <Plus className="h-3 w-3" />
+                {oz} oz
+              </button>
+            ))}
+            {waterConsumedOz > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic(8, hapticsEnabled);
+                  onSetWater(selectedDate, Math.max(0, waterConsumedOz - 8));
+                }}
+                className="min-h-[36px] rounded-xl border border-zinc-700 bg-zinc-950 px-2.5 text-[11px] font-bold text-zinc-400 transition active:scale-95"
+              >
+                −8 oz
+              </button>
+            )}
+            <span className="ml-auto text-[10px] font-semibold text-zinc-500">
+              {hydration.remainingOz > 0 ? `${hydration.remainingOz} oz left` : 'Goal hit ✓'}
+            </span>
+          </div>
+        )}
+
+        <div className="mt-3 grid grid-cols-2 gap-2.5 border-t border-zinc-800/80 pt-3">
+          <div>
+            <div className="flex items-center justify-between text-[11px] font-bold">
+              <span className="flex items-center gap-1 text-lime-300">
+                <Leaf className="h-3 w-3 text-lime-400" /> Fiber
+              </span>
+              <span className="tabular-nums text-lime-200">
+                {round1(totals.fiber)}
+                <span className="text-zinc-500">/{fiberTargetG}g</span>
+              </span>
+            </div>
+            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+              <div
+                className="h-full rounded-full bg-lime-500 transition-all duration-300"
+                style={{ width: `${fiberPct}%` }}
+              />
+            </div>
+          </div>
+          <div>
+            <div className="flex items-center justify-between text-[11px] font-bold">
+              <span className="flex items-center gap-1 text-rose-300">
+                {sodiumOver ? (
+                  <AlertTriangle className="h-3 w-3 text-rose-400" />
+                ) : (
+                  <Flame className="h-3 w-3 text-rose-400" />
+                )}
+                Sodium
+              </span>
+              <span className={`tabular-nums ${sodiumOver ? 'text-rose-300' : 'text-rose-200'}`}>
+                {totals.sodium.toLocaleString()}
+                <span className="text-zinc-500">/{sodiumLimitMg.toLocaleString()}mg</span>
+              </span>
+            </div>
+            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+              <div
+                className={`h-full rounded-full transition-all duration-300 ${
+                  sodiumOver ? 'bg-rose-500' : 'bg-rose-400/80'
+                }`}
+                style={{ width: `${sodiumPct}%` }}
+              />
+            </div>
+          </div>
+        </div>
+        <p className="mt-2 text-[10px] leading-relaxed text-zinc-500">
+          Fiber &amp; sodium totals come from optional fields in the manual meal form (and any
+          saved/imported values). Water is stored locally per day.
+        </p>
+      </section>
+      </SortableItem>
 
       {/* Weight Log + Steps & Movement Burn Row */}
+      <SortableItem id="weight-movement">
       <div className="grid grid-cols-2 gap-2.5">
         {/* Weight Card */}
         <button
@@ -602,9 +919,11 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
           </div>
         </button>
       </div>
+      </SortableItem>
 
       {/* Expandable Inline Weight Logger */}
       {showWeightEditor && (
+        <SortableItem id="weight-editor">
         <form
           onSubmit={handleWeightSave}
           className="space-y-3 rounded-2xl border border-emerald-500/35 bg-zinc-900 p-3.5 shadow-lg"
@@ -646,57 +965,11 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
             </button>
           </div>
         </form>
+        </SortableItem>
       )}
 
-      {/* Quick Food & Workout Burn Launcher Bar */}
-      <div className="grid grid-cols-5 gap-1.5">
-        <button
-          type="button"
-          onClick={() => onOpenAddMeal('photo')}
-          className="flex min-h-[62px] flex-col items-center justify-center gap-1 rounded-2xl border border-emerald-500/35 bg-emerald-500/15 px-1 text-emerald-200 transition active:scale-95"
-        >
-          <Camera className="h-4 w-4 text-emerald-400" />
-          <span className="text-[10px] font-extrabold">Photo</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onOpenAddMeal('barcode')}
-          className="flex min-h-[62px] flex-col items-center justify-center gap-1 rounded-2xl border border-zinc-800 bg-zinc-900 px-1 text-zinc-100 transition active:scale-95"
-        >
-          <Barcode className="h-4 w-4 text-amber-400" />
-          <span className="text-[10px] font-extrabold">Barcode</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onOpenAddMeal('search')}
-          className="flex min-h-[62px] flex-col items-center justify-center gap-1 rounded-2xl border border-zinc-800 bg-zinc-900 px-1 text-zinc-100 transition active:scale-95"
-        >
-          <Search className="h-4 w-4 text-emerald-400" />
-          <span className="text-[10px] font-extrabold">Search</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onOpenAddMeal('text')}
-          className="flex min-h-[62px] flex-col items-center justify-center gap-1 rounded-2xl border border-zinc-800 bg-zinc-900 px-1 text-zinc-100 transition active:scale-95"
-        >
-          <Sparkles className="h-4 w-4 text-sky-400" />
-          <span className="text-[10px] font-extrabold">Describe</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onOpenMovement('workout')}
-          className="flex min-h-[62px] flex-col items-center justify-center gap-1 rounded-2xl border border-zinc-800 bg-zinc-900 px-1 text-zinc-100 transition active:scale-95"
-        >
-          <Dumbbell className="h-4 w-4 text-rose-400" />
-          <span className="text-[10px] font-extrabold">Burn</span>
-        </button>
-      </div>
-
       {/* Quick Meals (Mini Memory) */}
+      <SortableItem id="quick-meals">
       <section className="rounded-2xl border border-zinc-800/90 bg-zinc-900/90 p-3">
         <div className="mb-2 flex items-center justify-between">
           <div className="flex items-center gap-1.5">
@@ -804,9 +1077,11 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
           </div>
         )}
       </section>
+      </SortableItem>
 
       {/* Explicitly Logged Workout Burns Today */}
       {todayActivities.length > 0 && (
+        <SortableItem id="activity-chips">
         <div className="flex flex-wrap gap-1.5">
           {todayActivities.map((act) => (
             <button
@@ -823,9 +1098,61 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
             </button>
           ))}
         </div>
+        </SortableItem>
       )}
 
+      {/* Per-meal copy shortcuts */}
+      {onCopyMealToDate &&
+        ((isViewingToday && yesterdayEntries.length > 0) ||
+          (!isViewingToday && todayEntries.length > 0)) && (
+          <SortableItem id="copy-shortcuts">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+              {isViewingToday ? 'Copy a meal from yesterday:' : 'Copy a meal to Today:'}
+            </span>
+            {isViewingToday
+              ? (['Breakfast', 'Lunch', 'Dinner', 'Snack'] as MealCategory[]).map((meal) => {
+                  const items = yesterdayEntries.filter((e) => e.payload.meal === meal);
+                  if (items.length === 0) return null;
+                  return (
+                    <button
+                      key={meal}
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic(8, hapticsEnabled);
+                        onCopyMealToDate(yesterdayIso, meal, today);
+                      }}
+                      className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2 text-[10px] font-bold text-zinc-300 transition hover:border-emerald-500/40 hover:text-emerald-300 active:scale-95"
+                    >
+                      <Copy className="h-2.5 w-2.5" />
+                      {meal} ({items.length})
+                    </button>
+                  );
+                })
+              : (['Breakfast', 'Lunch', 'Dinner', 'Snack'] as MealCategory[]).map((meal) => {
+                  const items = todayEntries.filter((e) => e.payload.meal === meal);
+                  if (items.length === 0) return null;
+                  return (
+                    <button
+                      key={meal}
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic(8, hapticsEnabled);
+                        onCopyMealToDate(selectedDate, meal, today);
+                      }}
+                      className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2 text-[10px] font-extrabold text-emerald-300 transition active:scale-95"
+                    >
+                      <Copy className="h-2.5 w-2.5" />
+                      {meal} → Today ({items.length})
+                    </button>
+                  );
+                })}
+          </div>
+          </SortableItem>
+        )}
+
       {/* Selected Day's Food Log */}
+      <SortableItem id="meals">
       {todayEntries.length === 0 ? (
         useSheetFallback && sheetDaySummary ? (
           <div className="rounded-2xl border border-zinc-800/90 bg-zinc-900/80 p-4">
@@ -854,10 +1181,37 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
               Snap a photo, describe your meal, scan a barcode, or tap a Quick Meal above to log to{' '}
               {isViewingToday ? 'today' : dateInfo.dateText}.
             </p>
+            {onCopyDayMeals &&
+              ((isViewingToday && yesterdayEntries.length > 0) ||
+                (!isViewingToday && previousDayEntries.length > 0)) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic(10, hapticsEnabled);
+                    if (isViewingToday) {
+                      onCopyDayMeals(yesterdayIso, today);
+                    } else {
+                      onCopyDayMeals(previousDayIso, selectedDate);
+                    }
+                  }}
+                  className="mt-3 inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 text-xs font-extrabold text-zinc-950 transition active:scale-95"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  <span>
+                    {isViewingToday
+                      ? `Copy yesterday's meals (${yesterdayEntries.length})`
+                      : `Copy previous day's meals (${previousDayEntries.length})`}
+                  </span>
+                </button>
+              )}
           </div>
         )
       ) : (
-        <div className="space-y-2.5">
+        <SortableGroup
+          scope={`nutrition-meals-${selectedDate}`}
+          className="gap-2.5"
+          hapticsEnabled={hapticsEnabled}
+        >
           {todayEntries.map((entry) => {
             const dotClass =
               entry.status === 'synced'
@@ -874,10 +1228,8 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
                   : 'Pending';
 
             return (
-              <article
-                key={entry.localId}
-                className="rounded-2xl border border-zinc-800/90 bg-zinc-900/90 p-3.5"
-              >
+              <SortableItem key={entry.localId} id={entry.localId}>
+              <article className="rounded-2xl border border-zinc-800/90 bg-zinc-900/90 p-3.5">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="mb-1 flex flex-wrap items-center gap-1.5">
@@ -1005,6 +1357,16 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
                   <span className="rounded-lg bg-zinc-950 px-2 py-1 text-amber-300">
                     F {entry.payload.fat}g
                   </span>
+                  {entry.payload.fiber !== undefined && entry.payload.fiber > 0 && (
+                    <span className="rounded-lg border border-lime-500/25 bg-lime-500/10 px-2 py-1 text-lime-300">
+                      Fiber {round1(entry.payload.fiber)}g
+                    </span>
+                  )}
+                  {entry.payload.sodium !== undefined && entry.payload.sodium > 0 && (
+                    <span className="rounded-lg border border-rose-500/25 bg-rose-500/10 px-2 py-1 text-rose-300">
+                      Na {Math.round(entry.payload.sodium)}mg
+                    </span>
+                  )}
                 </div>
 
                 {entry.payload.notes && (
@@ -1013,12 +1375,15 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
                   </p>
                 )}
               </article>
+              </SortableItem>
             );
           })}
-        </div>
+        </SortableGroup>
       )}
+      </SortableItem>
 
       {/* Workouts Logged on Selected Date */}
+      <SortableItem id="workouts">
       {dayWorkouts.length > 0 ? (
         <section className="space-y-2 rounded-2xl border border-zinc-800/90 bg-zinc-900/90 p-3.5">
           <div className="flex items-center justify-between">
@@ -1044,12 +1409,14 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
               )}
             </div>
           </div>
-          <div className="space-y-2">
+          <SortableGroup
+            scope={`nutrition-workouts-${selectedDate}`}
+            className="gap-2"
+            hapticsEnabled={hapticsEnabled}
+          >
             {dayWorkouts.map((w) => (
-              <div
-                key={w.localId}
-                className="flex items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-950/80 px-3 py-2"
-              >
+              <SortableItem key={w.localId} id={w.localId}>
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-950/80 px-3 py-2">
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
                     <span
@@ -1095,8 +1462,9 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
                   )}
                 </div>
               </div>
+              </SortableItem>
             ))}
-          </div>
+          </SortableGroup>
         </section>
       ) : !isViewingToday && onOpenAddExercise ? (
         <button
@@ -1108,6 +1476,7 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
           <span>+ Log Workout Set for {dateInfo.dateText}</span>
         </button>
       ) : null}
-    </div>
+      </SortableItem>
+    </SortableGroup>
   );
 };

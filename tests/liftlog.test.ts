@@ -32,8 +32,43 @@ import {
   lbToKg,
 } from '../src/utils/pr.ts';
 import { computeStreak } from '../src/utils/streak.ts';
-import { calculateAdaptiveTdee, computeStarterTargets } from '../src/utils/tdee.ts';
-import type { DailyNutritionStat, QueueItem, SessionLogEntry, WeightLogEntry } from '../src/types.ts';
+import {
+  buildWeeklyCheckIn,
+  calculateAdaptiveTdee,
+  computeStarterTargets,
+} from '../src/utils/tdee.ts';
+import { computeDoubleProgression } from '../src/utils/progression.ts';
+import {
+  calculateActiveLevelMg,
+  buildMedicationReportText,
+  computeMedicationLevelCurve,
+  recommendNextInjectionSite,
+  summarizeMedication,
+} from '../src/utils/medication.ts';
+import {
+  parseDoseMgFromText,
+  parseWeeklyRetaDoseImports,
+  resolveWeekLabelStart,
+} from '../src/utils/medicationImport.ts';
+import {
+  mergeOrder,
+  moveIdInOrder,
+  replaceVisibleOrder,
+} from '../src/utils/cardOrder.ts';
+import {
+  buildMealProteinChips,
+  computeMusclePreservation,
+  getHydrationStatus,
+  getPerMealProteinTargets,
+} from '../src/utils/bodycomp.ts';
+import type {
+  DailyNutritionStat,
+  MedicationLogEntry,
+  NutritionLogEntry,
+  QueueItem,
+  SessionLogEntry,
+  WeightLogEntry,
+} from '../src/types.ts';
 
 describe('Barcode validation, UPC-E expansion & serving gram parsing', () => {
   it('validates Modulo-10 GTIN check digits accurately', () => {
@@ -393,5 +428,316 @@ describe('Adaptive TDEE, Onboarding Targets & Progressive Overload', () => {
     );
     assert.ok(nudge);
     assert.equal(nudge.suggestedWeightLb, 72.5);
+  });
+});
+
+describe('Sprint 1 & 2: Adaptive TDEE edge cases, check-in, double progression & medication', () => {
+  it('skips partial/incomplete calorie days in Adaptive TDEE and reports the count', () => {
+    const dailyNutrition: DailyNutritionStat[] = [];
+    const weightLog: WeightLogEntry[] = [];
+    for (let i = 13; i >= 0; i--) {
+      const d = shiftIsoDate('2026-12-31', -i);
+      const cals = i === 5 ? 250 : i === 0 ? 500 : 2000;
+      dailyNutrition.push({
+        date: d,
+        calories: cals,
+        protein: 160,
+        carbs: 180,
+        fat: 65,
+        meals: cals >= 400 ? 3 : 1,
+      });
+      weightLog.push({
+        date: d,
+        weight: round1(190 - ((13 - i) / 13) * 2),
+        loggedAt: `${d}T07:00:00.000Z`,
+        status: 'synced',
+      });
+    }
+
+    const res = calculateAdaptiveTdee({
+      dailyNutrition,
+      weightLog,
+      windowDays: 14,
+      todayIso: '2026-12-31',
+    });
+    assert.ok(res);
+    assert.equal(res.loggedCalorieDays, 12);
+    assert.equal(res.incompleteDaysSkipped, 2);
+    assert.equal(res.avgDailyCalories, 2000);
+    assert.ok(res.loggedDayCoveragePct >= 80);
+  });
+
+  it('builds a weekly check-in that suggests a calorie trim when cutting stalls', () => {
+    const dailyNutrition: DailyNutritionStat[] = [];
+    const weightLog: WeightLogEntry[] = [];
+    for (let i = 13; i >= 0; i--) {
+      const d = shiftIsoDate('2026-12-31', -i);
+      dailyNutrition.push({
+        date: d,
+        calories: 2000,
+        protein: 140,
+        carbs: 200,
+        fat: 60,
+        meals: 3,
+      });
+      weightLog.push({
+        date: d,
+        weight: 180,
+        loggedAt: `${d}T07:00:00.000Z`,
+        status: 'synced',
+      });
+    }
+    const checkIn = buildWeeklyCheckIn({
+      dailyNutrition,
+      weightLog,
+      proteinTarget: 150,
+      calorieTarget: 2000,
+      goal: 'cut',
+      todayIso: '2026-12-31',
+    });
+    assert.equal(checkIn.loggedNutritionDays, 7);
+    assert.equal(checkIn.status, 'stalled');
+    assert.ok(checkIn.calorieAdjustment < 0);
+    assert.ok(checkIn.suggestedCalorieTarget < 2000);
+    assert.ok(checkIn.suggestedProteinTarget >= 150);
+    assert.ok(checkIn.detail.length > 0);
+  });
+
+  it('runs double progression: add reps first, then add weight at the top of the range', () => {
+    const item = { sets: 3, reps: 8, weight: 70 };
+    const addReps = computeDoubleProgression(item, [
+      { date: '2026-12-28', sets: 3, topWeight: 70, topReps: 8, volume: 1680, est1Rm: 88.7, rir: '2' },
+    ]);
+    assert.equal(addReps.action, 'add_reps');
+    assert.equal(addReps.nextWeightLb, 70);
+    assert.equal(addReps.nextReps, 9);
+    assert.equal(addReps.repMin, 8);
+    assert.equal(addReps.repMax, 10);
+
+    const addWeight = computeDoubleProgression(item, [
+      { date: '2026-12-28', sets: 3, topWeight: 70, topReps: 10, volume: 2100, est1Rm: 93.3, rir: '1' },
+    ]);
+    assert.equal(addWeight.action, 'increase_weight');
+    assert.equal(addWeight.nextWeightLb, 72.5);
+    assert.equal(addWeight.nextReps, 8);
+
+    const hold = computeDoubleProgression(item, [
+      { date: '2026-12-28', sets: 3, topWeight: 70, topReps: 10, volume: 2100, est1Rm: 93.3, rir: '0' },
+    ]);
+    assert.equal(hold.action, 'hold');
+    assert.equal(hold.nextWeightLb, 70);
+  });
+
+  it('computes medication decay, site rotation, level curve and report text', () => {
+    const entries: MedicationLogEntry[] = [
+      {
+        localId: 'm2',
+        loggedAt: '2026-12-29T09:00:00.000Z',
+        status: 'synced',
+        payload: {
+          type: 'medication',
+          entryId: 'm2',
+          date: '2026-12-29',
+          time: '09:00',
+          medication: 'Retatrutide',
+          doseMg: 5,
+          site: 'Left Abdomen',
+          sideEffects: ['Nausea'],
+          foodNoise: 3,
+          notes: '',
+        },
+      },
+      {
+        localId: 'm1',
+        loggedAt: '2026-12-22T09:00:00.000Z',
+        status: 'synced',
+        payload: {
+          type: 'medication',
+          entryId: 'm1',
+          date: '2026-12-22',
+          time: '09:00',
+          medication: 'Retatrutide',
+          doseMg: 5,
+          site: 'Right Abdomen',
+          sideEffects: [],
+          foodNoise: 5,
+          notes: '',
+        },
+      },
+    ];
+
+    // Two 5 mg doses with a 6-day half-life: 2 days ago (~3.97 mg) + 9 days ago (~1.77 mg)
+    const active = calculateActiveLevelMg(entries, '2026-12-31', 6);
+    assert.ok(active > 5.5 && active < 6.0);
+    // Single-dose decay check: 2 days elapsed => 5 * 0.5^(2/6) ≈ 3.97 mg
+    const single = calculateActiveLevelMg([entries[0]], '2026-12-31', 6);
+    assert.ok(single > 3.8 && single < 4.1);
+    assert.equal(recommendNextInjectionSite(entries), 'Left Thigh');
+
+    const curve = computeMedicationLevelCurve(entries, {
+      todayIso: '2026-12-31',
+      halfLifeDays: 6,
+      cadenceDays: 7,
+      historyDays: 14,
+      projectionDays: 7,
+    });
+    assert.equal(curve.nextDoseDate, '2027-01-05');
+    assert.equal(curve.daysUntilNextDose, 5);
+    assert.equal(curve.doseCount, 2);
+    assert.ok(curve.series.some((p) => p.projected));
+
+    const summary = summarizeMedication(entries, '2026-12-31', { cadenceDays: 7 });
+    assert.equal(summary.isDue, false);
+    assert.equal(summary.topSideEffects[0].name, 'Nausea');
+
+    const report = buildMedicationReportText(entries, {
+      todayIso: '2026-12-31',
+      cadenceDays: 7,
+    });
+    assert.match(report, /LiftLog GLP-1 \/ Medication Report/);
+    assert.match(report, /Last dose: Retatrutide 5 mg/);
+  });
+
+  it('splits protein targets per meal, hydrates and scores muscle preservation', () => {
+    const split = getPerMealProteinTargets(160);
+    assert.equal(split.Breakfast, 40);
+    assert.equal(split.Lunch, 50);
+    assert.equal(split.Dinner, 50);
+    assert.equal(split.Snack, 25);
+
+    const entries: NutritionLogEntry[] = [
+      {
+        localId: 'n1',
+        loggedAt: '2026-12-31T08:00:00.000Z',
+        status: 'synced',
+        payload: {
+          type: 'nutrition',
+          entryId: 'n1',
+          date: '2026-12-31',
+          time: '8:00 AM',
+          meal: 'Breakfast',
+          name: 'Eggs & yogurt',
+          calories: 450,
+          protein: 42,
+          carbs: 30,
+          fat: 18,
+          fiber: 5,
+          sodium: 380,
+          servingLabel: '1 plate',
+          source: 'manual',
+          notes: '',
+        },
+      },
+    ];
+    const chips = buildMealProteinChips(entries, '2026-12-31', 160);
+    const breakfast = chips.find((c) => c.meal === 'Breakfast');
+    assert.ok(breakfast);
+    assert.equal(breakfast.protein, 42);
+    assert.equal(breakfast.hit, true);
+
+    const hydration = getHydrationStatus(48, 96);
+    assert.equal(hydration.pct, 50);
+    assert.equal(hydration.remainingOz, 48);
+
+    const dailyNutrition: DailyNutritionStat[] = [];
+    const weightLog: WeightLogEntry[] = [];
+    const sessionLog: SessionLogEntry[] = [];
+    for (let i = 13; i >= 0; i--) {
+      const d = shiftIsoDate('2026-12-31', -i);
+      dailyNutrition.push({ date: d, calories: 2100, protein: 165, carbs: 190, fat: 65, meals: 4 });
+      weightLog.push({ date: d, weight: 180, loggedAt: `${d}T07:00:00.000Z`, status: 'synced' });
+    }
+    for (const dayOffset of [0, 2, 4]) {
+      const d = shiftIsoDate('2026-12-31', -dayOffset);
+      for (const exercise of ['Back Squat', 'Bench Press']) {
+        sessionLog.push({
+          localId: `lift-${dayOffset}-${exercise}`,
+          loggedAt: `${d}T17:00:00.000Z`,
+          status: 'synced',
+          payload: {
+            queueId: '',
+            date: d,
+            muscleGroup: exercise === 'Back Squat' ? 'Legs' : 'Chest',
+            exercise,
+            sets: 3,
+            reps: 8,
+            weight: 135,
+            rir: '2',
+            notes: '',
+          },
+        });
+      }
+    }
+    const score = computeMusclePreservation({
+      weightLog,
+      dailyNutrition,
+      sessionLog,
+      proteinTarget: 150,
+      calorieTarget: 2100,
+      todayIso: '2026-12-31',
+    });
+    assert.ok(score.score >= 75);
+    assert.equal(score.status, 'strong');
+    assert.ok(score.weeklyHardSets >= 10);
+    assert.ok(score.muscleGroups.some((g) => g.group === 'Chest' && g.status === 'ok'));
+    assert.ok(score.tips.length > 0);
+  });
+
+  it('imports legacy Reta doses from Dashboard weekly summaries', () => {
+    assert.equal(parseDoseMgFromText('3.50 mg (+0.5 mg; taken Mon Dec 28)'), 3.5);
+    assert.equal(parseDoseMgFromText('3.00 mg (+0.5 mg; planned 3.5 mg Dec 20)'), 3);
+    assert.equal(parseDoseMgFromText('Pending'), null);
+    assert.equal(resolveWeekLabelStart('Wk of Dec 27', '2027-01-01'), '2026-12-27');
+    assert.equal(resolveWeekLabelStart('Wk of Nov 29', '2027-01-01'), '2026-11-29');
+    assert.equal(resolveWeekLabelStart('Wk of Dec 27 2027', '2027-01-01'), '2027-12-27');
+
+    const imported = parseWeeklyRetaDoseImports(
+      [
+        { week: 'Wk of Nov 29', retaDose: '1.50 mg (+1.0 mg)' },
+        { week: 'Wk of Dec 6', retaDose: '2.50 mg (+1.0 mg)' },
+        { week: 'Wk of Dec 13', retaDose: '3.00 mg (+0.5 mg; planned 3.5 mg Dec 20)' },
+        { week: 'Wk of Dec 20', retaDose: '3.00 mg (held steady)' },
+        { week: 'Wk of Dec 27', retaDose: '3.50 mg (+0.5 mg; taken Mon Dec 28)' },
+        { week: 'Wk of Jan 3', retaDose: 'Pending' },
+      ] as never,
+      '2027-01-01',
+      'Retatrutide'
+    );
+    assert.equal(imported.length, 5);
+    assert.deepEqual(
+      imported.map((r) => [r.date, r.doseMg]),
+      [
+        ['2026-11-29', 1.5],
+        ['2026-12-06', 2.5],
+        ['2026-12-13', 3],
+        ['2026-12-20', 3],
+        ['2026-12-28', 3.5],
+      ]
+    );
+    assert.equal(imported[4].entryId, 'sheet-legacy-summary-2026-12-28-3.5');
+    assert.equal(imported[0].medication, 'Retatrutide');
+    assert.match(imported[0].notes, /Wk of Nov 29/);
+  });
+
+  it('merges and reorders saved card layouts while preserving hidden slots', () => {
+    assert.deepEqual(mergeOrder(['a', 'b', 'c'], []), ['a', 'b', 'c']);
+    assert.deepEqual(mergeOrder(['a', 'b', 'c'], ['c', 'a']), ['c', 'b', 'a']);
+    assert.deepEqual(mergeOrder(['a', 'b', 'c'], ['x', 'c', 'b']), ['a', 'c', 'b']);
+    assert.deepEqual(mergeOrder(['a', 'b', 'c'], ['b', 'a', 'c']), ['b', 'a', 'c']);
+
+    // Reorder visible items only; hidden 'h' must keep its slot.
+    const full = ['a', 'h', 'b', 'c'];
+    assert.deepEqual(
+      replaceVisibleOrder(full, ['a', 'b', 'c'], ['c', 'a', 'b']),
+      ['c', 'h', 'a', 'b']
+    );
+    assert.deepEqual(replaceVisibleOrder(['a', 'b'], ['a', 'b', 'new'], ['b', 'new', 'a']), [
+      'b',
+      'new',
+      'a',
+    ]);
+    assert.deepEqual(moveIdInOrder(['a', 'b', 'c'], 'b', 'up'), ['b', 'a', 'c']);
+    assert.deepEqual(moveIdInOrder(['a', 'b', 'c'], 'c', 'down'), ['a', 'b', 'c']);
+    assert.deepEqual(moveIdInOrder(['a', 'b', 'c'], 'a', 'down'), ['b', 'a', 'c']);
   });
 });

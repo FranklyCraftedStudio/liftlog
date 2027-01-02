@@ -4,18 +4,23 @@ import {
   Award,
   BarChart3,
   Check,
+  ClipboardCheck,
   Copy,
   Dumbbell,
   Flame,
   Footprints,
   RefreshCw,
   Scale,
+  ShieldCheck,
   Sun,
   Syringe,
 } from 'lucide-react';
 import { getMuscleBadgeStyle } from '../config';
 import type {
   DailyNutritionStat,
+  FitnessGoal,
+  MedicationLogEntry,
+  MedicationLogPayload,
   NutritionLogEntry,
   SessionLogEntry,
   WeeklyStatsData,
@@ -28,7 +33,11 @@ import {
   shiftIsoDate,
   toLocalISO,
 } from '../utils/date';
-import { calculateAdaptiveTdee } from '../utils/tdee';
+import { calculateAdaptiveTdee, buildWeeklyCheckIn } from '../utils/tdee';
+import { computeMusclePreservation } from '../utils/bodycomp';
+import { getExerciseHistorySessions } from '../utils/pr';
+import { MedicationTracker } from './MedicationTracker';
+import { SortableGroup, SortableItem } from './Sortable';
 
 interface StatsViewProps {
   stats: WeeklyStatsData | null;
@@ -45,6 +54,14 @@ interface StatsViewProps {
   onCopyRecap: (text: string) => void;
   onSelectDate?: (dateIso: string) => void;
   onApplyCalorieTarget?: (nextCalories: number) => void;
+  onApplyProteinTarget?: (nextProtein: number) => void;
+  medicationLog?: MedicationLogEntry[];
+  medicationName?: string;
+  medicationCadenceDays?: number;
+  fitnessGoal?: FitnessGoal;
+  todayIso?: string;
+  onLogMedication?: (payload: Omit<MedicationLogPayload, 'type'>) => void;
+  onDeleteMedication?: (entry: MedicationLogEntry) => void;
 }
 
 type RecapWindow = 'rolling7' | 'completedWeek';
@@ -101,14 +118,24 @@ export const StatsView: React.FC<StatsViewProps> = ({
   onCopyRecap,
   onSelectDate,
   onApplyCalorieTarget,
+  onApplyProteinTarget,
+  medicationLog = [],
+  medicationName = 'Retatrutide',
+  medicationCadenceDays = 7,
+  fitnessGoal = 'maintain',
+  todayIso,
+  onLogMedication,
+  onDeleteMedication,
 }) => {
   const isSunday = new Date().getDay() === 0;
+  const todayIsoResolved = todayIso ?? toLocalISO(new Date());
   const [windowMode, setWindowMode] = useState<RecapWindow>(
     isSunday ? 'completedWeek' : 'rolling7'
   );
   const [chartMetric, setChartMetric] = useState<ChartMetric>('protein');
   const [weightRange, setWeightRange] = useState<WeightRangeDays>(30);
   const [copied, setCopied] = useState(false);
+  const [progressExercise, setProgressExercise] = useState('');
 
   // Merge Google Sheets dailyNutrition with local nutritionLog so recent logs appear immediately
   const dailyMap = useMemo(() => {
@@ -336,9 +363,97 @@ export const StatsView: React.FC<StatsViewProps> = ({
         dailyNutrition: Array.from(dailyMap.values()),
         weightLog,
         windowDays: 14,
+        todayIso: todayIsoResolved,
       }),
-    [dailyMap, weightLog]
+    [dailyMap, weightLog, todayIsoResolved]
   );
+
+  const weeklyCheckIn = useMemo(
+    () =>
+      buildWeeklyCheckIn({
+        dailyNutrition: Array.from(dailyMap.values()),
+        weightLog,
+        proteinTarget,
+        calorieTarget,
+        goal: fitnessGoal,
+        todayIso: todayIsoResolved,
+      }),
+    [dailyMap, weightLog, proteinTarget, calorieTarget, fitnessGoal, todayIsoResolved]
+  );
+
+  const musclePreservation = useMemo(
+    () =>
+      computeMusclePreservation({
+        weightLog,
+        dailyNutrition: Array.from(dailyMap.values()),
+        sessionLog,
+        proteinTarget,
+        calorieTarget,
+        todayIso: todayIsoResolved,
+      }),
+    [weightLog, dailyMap, sessionLog, proteinTarget, calorieTarget, todayIsoResolved]
+  );
+
+  // ---- Per-exercise progress chart ----
+  const progressExercises = useMemo(() => {
+    const latestByExercise = new Map<string, string>();
+    for (const e of sessionLog) {
+      const name = e.payload.exercise?.trim();
+      if (!name) continue;
+      const prev = latestByExercise.get(name);
+      if (!prev || e.payload.date > prev) latestByExercise.set(name, e.payload.date);
+    }
+    return Array.from(latestByExercise.entries())
+      .sort((a, b) => b[1].localeCompare(a[1]))
+      .map(([name]) => name);
+  }, [sessionLog]);
+
+  const activeProgressExercise =
+    progressExercise && progressExercises.includes(progressExercise)
+      ? progressExercise
+      : progressExercises[0] ?? '';
+
+  const progressHistory = useMemo(
+    () =>
+      activeProgressExercise
+        ? getExerciseHistorySessions(sessionLog, activeProgressExercise, 16)
+        : [],
+    [sessionLog, activeProgressExercise]
+  );
+
+  const progressChart = useMemo(() => {
+    const points = [...progressHistory].reverse();
+    if (points.length === 0) return null;
+    const width = 320;
+    const height = 110;
+    const padX = 10;
+    const padTop = 14;
+    const padBottom = 20;
+    const values = points.map((p) => p.est1Rm || p.topWeight || 0);
+    const minVal = Math.min(...values);
+    const maxVal = Math.max(...values);
+    const min = Math.max(0, minVal * 0.9);
+    const max = Math.max(min + 1, maxVal * 1.05);
+    const coords = points.map((p, idx) => {
+      const val = p.est1Rm || p.topWeight || 0;
+      return {
+        ...p,
+        value: val,
+        x:
+          points.length === 1
+            ? width / 2
+            : padX + (idx / (points.length - 1)) * (width - padX * 2),
+        y: height - padBottom - ((val - min) / (max - min)) * (height - padTop - padBottom),
+      };
+    });
+    const path = coords
+      .map((c, idx) => `${idx === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`)
+      .join(' ');
+    const first = points[0];
+    const last = points[points.length - 1];
+    const delta = round1((last.est1Rm || 0) - (first.est1Rm || 0));
+    return { width, height, coords, path, first, last, delta };
+  }, [progressHistory]);
 
   const hasActiveRetaDose = Boolean(
     showMedicationTracking &&
@@ -379,8 +494,9 @@ export const StatsView: React.FC<StatsViewProps> = ({
   };
 
   return (
-    <div className="space-y-4">
+    <SortableGroup scope="stats-cards" className="gap-4">
       {/* Sunday Morning Nutrition Recap Spotlight */}
+      <SortableItem id="recap">
       <section className="rounded-2xl border border-emerald-500/35 bg-gradient-to-b from-emerald-500/10 via-zinc-900/95 to-zinc-900/95 p-4 shadow-lg shadow-black/40">
         <div className="flex items-start justify-between gap-2">
           <div>
@@ -590,9 +706,156 @@ export const StatsView: React.FC<StatsViewProps> = ({
           </div>
         </div>
       </section>
+      </SortableItem>
+
+      {/* MacroFactor-style Weekly Check-In */}
+      <SortableItem id="checkin">
+      <section
+        className={`rounded-2xl border p-4 ${
+          weeklyCheckIn.status === 'on_track'
+            ? 'border-emerald-500/35 bg-zinc-900/95'
+            : weeklyCheckIn.status === 'low_data'
+              ? 'border-zinc-700 bg-zinc-900/95'
+              : 'border-amber-500/40 bg-zinc-900/95'
+        }`}
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-1.5">
+              <ClipboardCheck className="h-4 w-4 text-emerald-400" />
+              <h3 className="text-sm font-extrabold uppercase tracking-wider text-zinc-200">
+                Weekly Check-In
+              </h3>
+            </div>
+            <p className="mt-0.5 text-[11px] text-zinc-400">
+              {weeklyCheckIn.weekStart} → {weeklyCheckIn.weekEnd} ·{' '}
+              {fitnessGoal === 'cut'
+                ? 'Cutting'
+                : fitnessGoal === 'bulk'
+                  ? 'Lean gaining'
+                  : 'Maintaining'}
+            </p>
+          </div>
+          <span
+            className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-extrabold uppercase ${
+              weeklyCheckIn.status === 'on_track'
+                ? 'bg-emerald-500/20 text-emerald-300'
+                : weeklyCheckIn.status === 'low_data'
+                  ? 'bg-zinc-800 text-zinc-400'
+                  : 'bg-amber-500/20 text-amber-300'
+            }`}
+          >
+            {weeklyCheckIn.status === 'low_data'
+              ? 'Needs data'
+              : weeklyCheckIn.status === 'on_track'
+                ? 'On track'
+                : 'Adjust'}
+          </span>
+        </div>
+
+        <p className="mt-2 text-sm font-extrabold leading-snug text-white">
+          {weeklyCheckIn.headline}
+        </p>
+        <p className="mt-1 text-[11px] leading-relaxed text-zinc-400">
+          {weeklyCheckIn.detail}
+        </p>
+
+        <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-2">
+            <p className="text-[9px] font-bold uppercase tracking-wider text-zinc-500">
+              Logged
+            </p>
+            <p className="mt-0.5 text-sm font-extrabold tabular-nums text-white">
+              {weeklyCheckIn.loggedNutritionDays}
+              <span className="text-[10px] font-semibold text-zinc-500">/7 days</span>
+            </p>
+          </div>
+          <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-2">
+            <p className="text-[9px] font-bold uppercase tracking-wider text-zinc-500">
+              Avg intake
+            </p>
+            <p className="mt-0.5 text-sm font-extrabold tabular-nums text-white">
+              {weeklyCheckIn.avgCalories > 0
+                ? weeklyCheckIn.avgCalories.toLocaleString()
+                : '—'}
+            </p>
+          </div>
+          <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-2">
+            <p className="text-[9px] font-bold uppercase tracking-wider text-zinc-500">
+              Avg protein
+            </p>
+            <p className="mt-0.5 text-sm font-extrabold tabular-nums text-emerald-300">
+              {weeklyCheckIn.avgProtein > 0 ? `${weeklyCheckIn.avgProtein}g` : '—'}
+              <span className="text-[10px] font-semibold text-zinc-500">
+                {' '}
+                · {weeklyCheckIn.proteinHitDays}d hit
+              </span>
+            </p>
+          </div>
+          <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-2">
+            <p className="text-[9px] font-bold uppercase tracking-wider text-zinc-500">
+              Weight trend
+            </p>
+            <p
+              className={`mt-0.5 text-sm font-extrabold tabular-nums ${
+                (weeklyCheckIn.weeklyWeightChangeLb ?? 0) <= 0
+                  ? 'text-emerald-300'
+                  : 'text-amber-300'
+              }`}
+            >
+              {weeklyCheckIn.weeklyWeightChangeLb !== null
+                ? `${weeklyCheckIn.weeklyWeightChangeLb > 0 ? '+' : ''}${weeklyCheckIn.weeklyWeightChangeLb} lb/wk`
+                : '—'}
+              <span className="text-[10px] font-semibold text-zinc-500">
+                {' '}
+                · {weeklyCheckIn.weightEntries} wt
+              </span>
+            </p>
+          </div>
+        </div>
+
+        {(weeklyCheckIn.calorieAdjustment !== 0 ||
+          (onApplyProteinTarget &&
+            weeklyCheckIn.suggestedProteinTarget > weeklyCheckIn.proteinTarget)) && (
+          <div className="mt-3 flex flex-wrap gap-2">
+            {weeklyCheckIn.calorieAdjustment !== 0 && onApplyCalorieTarget && (
+              <button
+                type="button"
+                onClick={() => onApplyCalorieTarget(weeklyCheckIn.suggestedCalorieTarget)}
+                className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-3 text-xs font-extrabold text-zinc-950 transition active:scale-95"
+              >
+                <Check className="h-3.5 w-3.5" strokeWidth={3} />
+                <span>
+                  Apply {weeklyCheckIn.calorieAdjustment > 0 ? '+' : ''}
+                  {weeklyCheckIn.calorieAdjustment} kcal →{' '}
+                  {weeklyCheckIn.suggestedCalorieTarget.toLocaleString()} kcal
+                </span>
+              </button>
+            )}
+            {onApplyProteinTarget &&
+              weeklyCheckIn.suggestedProteinTarget > weeklyCheckIn.proteinTarget && (
+                <button
+                  type="button"
+                  onClick={() => onApplyProteinTarget(weeklyCheckIn.suggestedProteinTarget)}
+                  className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 text-xs font-extrabold text-emerald-300 transition active:scale-95"
+                >
+                  <span>Raise protein → {weeklyCheckIn.suggestedProteinTarget}g</span>
+                </button>
+              )}
+          </div>
+        )}
+        {weeklyCheckIn.daysSinceWeighIn !== null && weeklyCheckIn.daysSinceWeighIn >= 3 && (
+          <p className="mt-2 text-[10px] font-semibold text-amber-300/90">
+            Last weigh-in was {weeklyCheckIn.daysSinceWeighIn} days ago — morning weigh-ins keep
+            TDEE estimates accurate.
+          </p>
+        )}
+      </section>
+      </SortableItem>
 
       {/* Notice if Live Sheet Stats haven't been synced yet */}
       {!stats && !isMockMode && (
+        <SortableItem id="sheet-notice">
         <div className="flex items-center justify-between gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/90 px-4 py-3">
           <div className="min-w-0">
             <p className="text-xs font-bold text-zinc-200">Connect full Google Sheet stats</p>
@@ -611,9 +874,11 @@ export const StatsView: React.FC<StatsViewProps> = ({
             <span>Sync</span>
           </button>
         </div>
+        </SortableItem>
       )}
 
       {/* MacroFactor-Style Adaptive TDEE Card */}
+      <SortableItem id="tdee">
       <section className="rounded-2xl border border-emerald-500/30 bg-zinc-900/95 p-4">
         <div className="flex items-start justify-between gap-2">
           <div>
@@ -657,7 +922,12 @@ export const StatsView: React.FC<StatsViewProps> = ({
                 <p className="mt-0.5 text-lg font-black tabular-nums text-zinc-100">
                   {adaptiveTdee.avgDailyCalories.toLocaleString()}
                 </p>
-                <p className="text-[10px] text-zinc-500">{adaptiveTdee.loggedCalorieDays}d logged</p>
+                <p className="text-[10px] text-zinc-500">
+                  {adaptiveTdee.loggedCalorieDays}d logged
+                  {adaptiveTdee.incompleteDaysSkipped > 0
+                    ? ` · ${adaptiveTdee.incompleteDaysSkipped} partial skipped`
+                    : ''}
+                </p>
               </div>
               <div className="rounded-xl border border-zinc-800 bg-zinc-950 p-2.5 text-center">
                 <p className="text-[9px] font-bold uppercase text-zinc-400">Weight Rate</p>
@@ -721,9 +991,160 @@ export const StatsView: React.FC<StatsViewProps> = ({
           </p>
         )}
       </section>
+      </SortableItem>
+
+      {/* Muscle Preservation Dashboard */}
+      <SortableItem id="muscle">
+      <section className="rounded-2xl border border-zinc-800/90 bg-zinc-900/95 p-4">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-1.5">
+              <ShieldCheck className="h-4 w-4 text-emerald-400" />
+              <h3 className="text-sm font-extrabold uppercase tracking-wider text-zinc-200">
+                Muscle Preservation
+              </h3>
+            </div>
+            <p className="mt-0.5 text-[11px] text-zinc-400">
+              Protein, training stimulus and weight-trend safety score
+            </p>
+          </div>
+          <div className="text-right">
+            <p
+              className={`text-2xl font-black leading-none tabular-nums ${
+                musclePreservation.status === 'strong'
+                  ? 'text-emerald-300'
+                  : musclePreservation.status === 'watch'
+                    ? 'text-amber-300'
+                    : 'text-rose-300'
+              }`}
+            >
+              {musclePreservation.score}
+              <span className="text-xs font-bold text-zinc-500">/100</span>
+            </p>
+            <span
+              className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[9px] font-extrabold uppercase ${
+                musclePreservation.status === 'strong'
+                  ? 'bg-emerald-500/20 text-emerald-300'
+                  : musclePreservation.status === 'watch'
+                    ? 'bg-amber-500/20 text-amber-300'
+                    : 'bg-rose-500/20 text-rose-300'
+              }`}
+            >
+              {musclePreservation.status === 'strong'
+                ? 'Strong'
+                : musclePreservation.status === 'watch'
+                  ? 'Watch'
+                  : 'At risk'}
+            </span>
+          </div>
+        </div>
+
+        <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-zinc-800">
+          <div
+            className={`h-full rounded-full transition-all duration-300 ${
+              musclePreservation.status === 'strong'
+                ? 'bg-emerald-500'
+                : musclePreservation.status === 'watch'
+                  ? 'bg-amber-400'
+                  : 'bg-rose-500'
+            }`}
+            style={{ width: `${musclePreservation.score}%` }}
+          />
+        </div>
+
+        <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-2">
+            <p className="text-[9px] font-bold uppercase tracking-wider text-zinc-500">
+              Protein avg
+            </p>
+            <p className="mt-0.5 text-sm font-extrabold tabular-nums text-emerald-300">
+              {musclePreservation.avgProtein > 0 ? `${musclePreservation.avgProtein}g` : '—'}
+              <span className="text-[10px] font-semibold text-zinc-500">
+                {' '}
+                / {musclePreservation.proteinTarget}g
+              </span>
+            </p>
+          </div>
+          <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-2">
+            <p className="text-[9px] font-bold uppercase tracking-wider text-zinc-500">
+              Hard sets (7d)
+            </p>
+            <p className="mt-0.5 text-sm font-extrabold tabular-nums text-white">
+              {musclePreservation.weeklyHardSets}
+              <span className="text-[10px] font-semibold text-zinc-500"> target 10+</span>
+            </p>
+          </div>
+          <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-2">
+            <p className="text-[9px] font-bold uppercase tracking-wider text-zinc-500">
+              Weight rate
+            </p>
+            <p className="mt-0.5 text-sm font-extrabold tabular-nums text-white">
+              {musclePreservation.weightRateLbPerWeek !== null
+                ? `${musclePreservation.weightRateLbPerWeek > 0 ? '+' : ''}${musclePreservation.weightRateLbPerWeek} lb/wk`
+                : '—'}
+            </p>
+          </div>
+          <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-2">
+            <p className="text-[9px] font-bold uppercase tracking-wider text-zinc-500">
+              Last lift
+            </p>
+            <p className="mt-0.5 text-sm font-extrabold tabular-nums text-white">
+              {musclePreservation.daysSinceLastLift === null
+                ? '—'
+                : musclePreservation.daysSinceLastLift === 0
+                  ? 'Today'
+                  : `${musclePreservation.daysSinceLastLift}d ago`}
+            </p>
+          </div>
+        </div>
+
+        {musclePreservation.muscleGroups.length > 0 && (
+          <div className="mt-3 flex flex-wrap gap-1.5">
+            {musclePreservation.muscleGroups.map((g) => (
+              <span
+                key={g.group}
+                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                  g.status === 'ok'
+                    ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                    : g.status === 'low'
+                      ? 'border-amber-500/35 bg-amber-500/10 text-amber-300'
+                      : 'border-rose-500/35 bg-rose-500/10 text-rose-300'
+                }`}
+              >
+                {g.group} · {g.weeklySets} set{g.weeklySets === 1 ? '' : 's'}
+              </span>
+            ))}
+          </div>
+        )}
+
+        <ul className="mt-3 space-y-1.5">
+          {musclePreservation.tips.map((tip) => (
+            <li key={tip} className="flex items-start gap-1.5 text-[11px] leading-relaxed text-zinc-300">
+              <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
+              <span>{tip}</span>
+            </li>
+          ))}
+        </ul>
+      </section>
+      </SortableItem>
+
+      {/* GLP-1 / Medication Tracker */}
+      {showMedicationTracking && onLogMedication && onDeleteMedication && (
+        <SortableItem id="medication">
+        <MedicationTracker
+          entries={medicationLog}
+          medicationName={medicationName}
+          cadenceDays={medicationCadenceDays}
+          todayIso={todayIsoResolved}
+          onLogMedication={onLogMedication}
+          onDeleteMedication={onDeleteMedication}
+        />
+        </SortableItem>
+      )}
 
       {/* Body-Weight & 7-Day Moving Average Trend Chart */}
       {weightTrend && (
+        <SortableItem id="weight-trend">
         <section className="rounded-2xl border border-zinc-800/90 bg-zinc-900/95 p-4">
           <div className="flex items-start justify-between gap-2">
             <div>
@@ -803,10 +1224,12 @@ export const StatsView: React.FC<StatsViewProps> = ({
             </div>
           </div>
         </section>
+        </SortableItem>
       )}
 
       {/* Overall Tracker KPIs from Dashboard & PRs */}
       {stats && (
+        <SortableItem id="kpis">
         <section className="grid grid-cols-2 gap-2.5">
           <div className="rounded-2xl border border-zinc-800/90 bg-zinc-900/90 p-3.5">
             <div className="flex items-center gap-1.5 text-zinc-400">
@@ -849,10 +1272,12 @@ export const StatsView: React.FC<StatsViewProps> = ({
             </div>
           )}
         </section>
+        </SortableItem>
       )}
 
       {/* Weekly Lifting Breakdown */}
       {recentWeeks.length > 0 && (
+        <SortableItem id="weekly-training">
         <section className="rounded-2xl border border-zinc-800/90 bg-zinc-900/95 p-4">
           <div className="mb-3 flex items-center justify-between">
             <div className="flex items-center gap-2">
@@ -920,10 +1345,125 @@ export const StatsView: React.FC<StatsViewProps> = ({
             })}
           </div>
         </section>
+        </SortableItem>
+      )}
+
+      {/* Per-Exercise Progress Chart */}
+      {progressExercises.length > 0 && progressChart && (
+        <SortableItem id="exercise-progress">
+        <section className="rounded-2xl border border-zinc-800/90 bg-zinc-900/95 p-4">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-1.5">
+                <BarChart3 className="h-4 w-4 text-sky-400" />
+                <h3 className="text-sm font-extrabold uppercase tracking-wider text-zinc-200">
+                  Exercise Progress
+                </h3>
+              </div>
+              <p className="mt-0.5 text-[11px] text-zinc-400">
+                Estimated 1RM trend across {progressHistory.length} logged session
+                {progressHistory.length === 1 ? '' : 's'}
+              </p>
+            </div>
+            <select
+              value={activeProgressExercise}
+              onChange={(e) => setProgressExercise(e.target.value)}
+              aria-label="Select exercise for progress chart"
+              className="max-w-[170px] rounded-xl border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-[11px] font-bold text-zinc-200 focus:border-sky-500 focus:outline-none"
+            >
+              {progressExercises.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] font-bold tabular-nums">
+            <span className="text-zinc-300">
+              Latest e1RM <strong className="text-white">{Math.round(progressChart.last.est1Rm)} lb</strong>
+            </span>
+            <span
+              className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                progressChart.delta >= 0
+                  ? 'bg-emerald-500/20 text-emerald-300'
+                  : 'bg-rose-500/20 text-rose-300'
+              }`}
+            >
+              {progressChart.delta >= 0 ? '+' : ''}
+              {progressChart.delta} lb
+            </span>
+            <span className="text-zinc-500">
+              Best top set {progressChart.last.topWeight} lb × {progressChart.last.topReps}
+            </span>
+          </div>
+
+          <div className="mt-2 rounded-xl border border-zinc-800/80 bg-zinc-950/90 p-2.5">
+            <svg
+              viewBox={`0 0 ${progressChart.width} ${progressChart.height}`}
+              className="h-28 w-full overflow-visible"
+            >
+              <line
+                x1="10"
+                y1="14"
+                x2={progressChart.width - 10}
+                y2="14"
+                stroke="#27272a"
+                strokeDasharray="3 3"
+              />
+              <line
+                x1="10"
+                y1={progressChart.height - 20}
+                x2={progressChart.width - 10}
+                y2={progressChart.height - 20}
+                stroke="#27272a"
+                strokeDasharray="3 3"
+              />
+              <path
+                d={progressChart.path}
+                fill="none"
+                stroke="#38bdf8"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              {progressChart.coords.map((pt) => (
+                <circle
+                  key={`${pt.date}-${pt.x}`}
+                  cx={pt.x}
+                  cy={pt.y}
+                  r="3.2"
+                  fill="#0ea5e9"
+                  stroke="#082f49"
+                  strokeWidth="1.2"
+                >
+                  <title>
+                    {pt.date}: e1RM {Math.round(pt.est1Rm)} lb ({pt.sets}×{pt.topReps} @{' '}
+                    {pt.topWeight} lb)
+                  </title>
+                </circle>
+              ))}
+              <text x="10" y={progressChart.height - 5} fontSize="8" fill="#71717a">
+                {progressChart.first.date}
+              </text>
+              <text
+                x={progressChart.width - 10}
+                y={progressChart.height - 5}
+                fontSize="8"
+                fill="#71717a"
+                textAnchor="end"
+              >
+                {progressChart.last.date}
+              </text>
+            </svg>
+          </div>
+        </section>
+        </SortableItem>
       )}
 
       {/* Personal Records */}
       {stats && stats.prs.length > 0 && (
+        <SortableItem id="prs">
         <section className="rounded-2xl border border-zinc-800/90 bg-zinc-900/95 p-4">
           <div className="mb-3 flex items-center gap-2">
             <Award className="h-4 w-4 text-amber-400" />
@@ -960,7 +1500,8 @@ export const StatsView: React.FC<StatsViewProps> = ({
             ))}
           </div>
         </section>
+        </SortableItem>
       )}
-    </div>
+    </SortableGroup>
   );
 };

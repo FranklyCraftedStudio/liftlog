@@ -27,7 +27,6 @@ import type {
 } from '../types';
 import {
   buildPayloadsFromCompletedSets,
-  computeProgressiveOverloadNudge,
   evaluateExercisePr,
   formatWeightDelta,
   kgToLb,
@@ -35,6 +34,7 @@ import {
   type ExerciseHistorySession,
   type ExercisePrRecord,
 } from '../utils/pr';
+import { computeDoubleProgression } from '../utils/progression';
 import { NumberStepper } from './NumberStepper';
 
 export { buildPayloadsFromCompletedSets };
@@ -92,10 +92,19 @@ export const QueueCard: React.FC<QueueCardProps> = ({
   onLogSets,
 }) => {
   const unit: WeightUnit = draft?.unit ?? preferredUnit;
+
+  // Double-progression engine: automatically prefills the next working target until the
+  // user edits or starts logging (a draft exists from that point on).
+  const progression = computeDoubleProgression(
+    { sets: item.sets, reps: item.reps, weight: item.weight },
+    recentHistory
+  );
+  const prefillWeightLb =
+    progression.action === 'no_history' ? item.weight : progression.nextWeightLb;
   const weight =
-    draft?.weight ?? (unit === 'kg' && item.weight > 0 ? lbToKg(item.weight) : item.weight);
-  const reps = draft?.reps ?? item.reps;
-  const sets = draft?.sets ?? item.sets;
+    draft?.weight ?? (unit === 'kg' && prefillWeightLb > 0 ? lbToKg(prefillWeightLb) : prefillWeightLb);
+  const reps = draft?.reps ?? (progression.action === 'no_history' ? item.reps : progression.nextReps);
+  const sets = draft?.sets ?? (progression.action === 'no_history' ? item.sets : progression.nextSets);
   const completedSets = draft?.completedSets ?? [];
   const rir = draft?.rir ?? '';
   const notes = draft?.notes ?? (item.notes ?? '');
@@ -106,7 +115,10 @@ export const QueueCard: React.FC<QueueCardProps> = ({
   const [confirmRemove, setConfirmRemove] = useState<boolean>(false);
   const [showHistory, setShowHistory] = useState<boolean>(false);
 
-  const overloadNudge = computeProgressiveOverloadNudge(item, recentHistory);
+  const progressionTargetMatches =
+    Math.abs(weight - (unit === 'kg' ? lbToKg(progression.nextWeightLb) : progression.nextWeightLb)) < 0.15 &&
+    reps === progression.nextReps &&
+    sets === progression.nextSets;
 
   const persistDraft = (patch: Partial<QueueCardDraft>) => {
     onDraftChange(item.id, {
@@ -431,30 +443,43 @@ export const QueueCard: React.FC<QueueCardProps> = ({
           </div>
         </div>
 
-        {/* Progressive Overload Nudge Pill */}
-        {overloadNudge && completedSets.length === 0 && (
-          <div className="mt-2 flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5">
-            <span className="flex min-w-0 items-center gap-1.5 text-[11px] font-bold text-emerald-300">
-              <TrendingUp className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">{overloadNudge.label}</span>
-            </span>
-            {overloadNudge.suggestedWeightLb &&
-              Math.abs(currentWeightLb - overloadNudge.suggestedWeightLb) > 0.2 && (
+        {/* Double-Progression Next-Target Pill */}
+        {progression.action !== 'no_history' && completedSets.length === 0 && (
+          <div className="mt-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex min-w-0 items-center gap-1.5 text-[11px] font-bold text-emerald-300">
+                <TrendingUp className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">
+                  Next target: {progression.label}
+                  <span className="ml-1 rounded bg-emerald-500/20 px-1 py-0.5 text-[9px] font-extrabold uppercase text-emerald-200">
+                    {progression.repMin}–{progression.repMax} reps
+                  </span>
+                </span>
+              </span>
+              {!progressionTargetMatches && (
                 <button
                   type="button"
                   onClick={() => {
                     triggerHaptic(10, hapticsEnabled);
                     const nextWt =
                       unit === 'kg'
-                        ? lbToKg(overloadNudge.suggestedWeightLb!)
-                        : overloadNudge.suggestedWeightLb!;
-                    persistDraft({ weight: nextWt });
+                        ? lbToKg(progression.nextWeightLb)
+                        : progression.nextWeightLb;
+                    persistDraft({
+                      weight: nextWt,
+                      reps: progression.nextReps,
+                      sets: progression.nextSets,
+                    });
                   }}
                   className="shrink-0 rounded-lg bg-emerald-500 px-2 py-0.5 text-[10px] font-extrabold text-zinc-950 transition active:scale-95"
                 >
                   Apply
                 </button>
               )}
+            </div>
+            <p className="mt-0.5 pl-5 text-[10px] leading-snug text-emerald-200/70">
+              {progression.reason}
+            </p>
           </div>
         )}
 

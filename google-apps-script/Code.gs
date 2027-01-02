@@ -24,6 +24,7 @@ const LIFT_HISTORY_SHEET_NAME = 'Lift History';
 const DASHBOARD_SHEET_NAME = 'Dashboard & PRs';
 const NUTRITION_SHEET_NAME = 'Nutrition_Log';
 const ACTIVITY_SHEET_NAME = 'Activity_Log';
+const MEDICATION_SHEET_NAME = 'Medication_Log';
 const SAVED_LIBRARY_SHEET_NAME = 'Saved_Library';
 const DEFAULT_CALORIE_TARGET = 2200;
 const DEFAULT_PROTEIN_TARGET = 150;
@@ -40,6 +41,7 @@ function setupLiftLogTabs() {
   getOrCreateQueueSheet_(ss);
   getOrCreateNutritionSheet_(ss);
   getOrCreateActivitySheet_(ss);
+  getOrCreateMedicationSheet_(ss);
   getOrCreateSavedLibrarySheet_(ss);
   SpreadsheetApp.flush();
 }
@@ -75,6 +77,52 @@ function round1_(n) {
   return Math.round((Number(n) || 0) * 10) / 10;
 }
 
+/**
+ * Builds the full sync payload shared by GET and POST { action: 'fetch' }.
+ * POST fetch keeps the API secret out of URLs and logs.
+ */
+function buildSyncPayload_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const tz = ss.getSpreadsheetTimeZone();
+
+  // Only acquire ScriptLock on first-run sheet creation so routine syncs stay fast & race-free
+  if (
+    !ss.getSheetByName(NUTRITION_SHEET_NAME) ||
+    !ss.getSheetByName(ACTIVITY_SHEET_NAME) ||
+    !ss.getSheetByName(MEDICATION_SHEET_NAME)
+  ) {
+    const initLock = LockService.getScriptLock();
+    if (initLock.tryLock(10000)) {
+      try {
+        getOrCreateNutritionSheet_(ss);
+        getOrCreateActivitySheet_(ss);
+        getOrCreateMedicationSheet_(ss);
+        SpreadsheetApp.flush();
+      } finally {
+        initLock.releaseLock();
+      }
+    }
+  }
+
+  const queue = readActiveQueue_(ss, tz);
+  const weekScan = scanWorkbookWeeks_(ss, tz);
+  const exercises = mergeExercises_(ss, queue, weekScan.exercises);
+  const library = readSavedLibrary_(ss);
+  const stats = readWeeklyStats_(ss, tz, weekScan.latestWeight, library.targets);
+  const history = readMultiDayHistory_(ss, tz, weekScan);
+  return {
+    schemaVersion: 4,
+    queue: queue,
+    exercises: exercises,
+    stats: stats,
+    savedMeals: library.savedMeals,
+    customBarcodes: library.customBarcodes,
+    targets: library.targets,
+    history: history,
+    medications: readMedicationHistory_(ss, tz),
+  };
+}
+
 function doGet(e) {
   try {
     const queryToken = e && e.parameter ? e.parameter.token : '';
@@ -86,40 +134,7 @@ function doGet(e) {
         exercises: [],
       });
     }
-
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
-    const tz = ss.getSpreadsheetTimeZone();
-
-    // Only acquire ScriptLock on first-run sheet creation so routine GET syncs stay fast & race-free
-    if (!ss.getSheetByName(NUTRITION_SHEET_NAME) || !ss.getSheetByName(ACTIVITY_SHEET_NAME)) {
-      const initLock = LockService.getScriptLock();
-      if (initLock.tryLock(10000)) {
-        try {
-          getOrCreateNutritionSheet_(ss);
-          getOrCreateActivitySheet_(ss);
-          SpreadsheetApp.flush();
-        } finally {
-          initLock.releaseLock();
-        }
-      }
-    }
-
-    const queue = readActiveQueue_(ss, tz);
-    const weekScan = scanWorkbookWeeks_(ss, tz);
-    const exercises = mergeExercises_(ss, queue, weekScan.exercises);
-    const library = readSavedLibrary_(ss);
-    const stats = readWeeklyStats_(ss, tz, weekScan.latestWeight, library.targets);
-    const history = readMultiDayHistory_(ss, tz, weekScan);
-    return jsonResponse_({
-      schemaVersion: 3,
-      queue: queue,
-      exercises: exercises,
-      stats: stats,
-      savedMeals: library.savedMeals,
-      customBarcodes: library.customBarcodes,
-      targets: library.targets,
-      history: history,
-    });
+    return jsonResponse_(buildSyncPayload_());
   } catch (err) {
     return jsonResponse_({
       ok: false,
@@ -131,21 +146,42 @@ function doGet(e) {
 }
 
 function doPost(e) {
+  let payload = {};
+  try {
+    const rawBody = e && e.postData && e.postData.contents ? e.postData.contents : '{}';
+    payload = JSON.parse(rawBody);
+  } catch (err) {
+    return jsonResponse_({ ok: false, error: 'Invalid JSON body' });
+  }
+
+  const queryToken = e && e.parameter ? e.parameter.token : '';
+  if (!verifyApiSecret_(payload.token || queryToken)) {
+    return jsonResponse_({
+      ok: false,
+      error: 'Unauthorized: invalid or missing API secret',
+    });
+  }
+
+  // Read-only sync fetch via POST: no script lock needed, token stays in the body.
+  const action = String(payload.action || '').toLowerCase();
+  if (action === 'fetch') {
+    try {
+      return jsonResponse_(buildSyncPayload_());
+    } catch (err) {
+      return jsonResponse_({
+        ok: false,
+        error: err && err.message ? err.message : String(err),
+        queue: [],
+        exercises: [],
+      });
+    }
+  }
+
   const lock = LockService.getScriptLock();
   lock.waitLock(15000);
 
   try {
-    const rawBody = e && e.postData && e.postData.contents ? e.postData.contents : '{}';
-    const payload = JSON.parse(rawBody);
-    const queryToken = e && e.parameter ? e.parameter.token : '';
-    if (!verifyApiSecret_(payload.token || queryToken)) {
-      return jsonResponse_({
-        ok: false,
-        error: 'Unauthorized: invalid or missing API secret',
-      });
-    }
-
-    // Route Nutrition, Weight, Steps, Set Edits/Deletes, Queue Sync, and Workout Burn logs
+    // Route Nutrition, Weight, Steps, Set Edits/Deletes, Queue Sync, Medication and Workout Burn logs
     const payloadType = String(payload.type || '').toLowerCase();
     if (payloadType === 'nutrition') {
       return handleNutritionPost_(payload);
@@ -167,6 +203,12 @@ function doPost(e) {
     }
     if (payloadType === 'delete_activity') {
       return handleActivityDelete_(payload);
+    }
+    if (payloadType === 'medication') {
+      return handleMedicationPost_(payload);
+    }
+    if (payloadType === 'delete_medication') {
+      return handleMedicationDelete_(payload);
     }
     if (payloadType === 'update_set') {
       return handleLiftUpdate_(payload);
@@ -1366,6 +1408,8 @@ function getOrCreateNutritionSheet_(ss) {
       'Source',
       'Notes',
       'Entry ID',
+      'Fiber (g)',
+      'Sodium (mg)',
     ];
     sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
     sheet
@@ -1375,7 +1419,26 @@ function getOrCreateNutritionSheet_(ss) {
       .setFontColor('#ffffff');
     sheet.setFrozenRows(1);
   }
+  ensureNutritionExtraColumns_(sheet);
   return sheet;
+}
+
+/** Adds optional Fiber/Sodium columns to existing Nutrition_Log sheets created before schema v4. */
+function ensureNutritionExtraColumns_(sheet) {
+  if (!sheet) return;
+  const maxCols = sheet.getMaxColumns();
+  if (maxCols < 14) {
+    sheet.insertColumnsAfter(maxCols, 14 - maxCols);
+  }
+  const headerRange = sheet.getRange(1, 13, 1, 2);
+  const headers = headerRange.getValues()[0];
+  if (
+    String(headers[0] || '').trim() !== 'Fiber (g)' ||
+    String(headers[1] || '').trim() !== 'Sodium (mg)'
+  ) {
+    headerRange.setValues([['Fiber (g)', 'Sodium (mg)']]);
+    headerRange.setFontWeight('bold').setBackground('#3c5e8f').setFontColor('#ffffff');
+  }
 }
 
 function handleNutritionPost_(payload) {
@@ -1399,7 +1462,8 @@ function handleNutritionPost_(payload) {
   if (targetRow === -1) {
     targetRow = Math.max(2, sheet.getLastRow() + 1);
   }
-  sheet.getRange(targetRow, 1, 1, 12).setValues([
+  ensureNutritionExtraColumns_(sheet);
+  sheet.getRange(targetRow, 1, 1, 14).setValues([
     [
       dateObj,
       sanitizeCellText_(timeStr),
@@ -1413,6 +1477,8 @@ function handleNutritionPost_(payload) {
       sanitizeCellText_(payload.source || 'manual'),
       sanitizeCellText_(payload.notes || ''),
       sanitizeCellText_(entryId),
+      Math.max(0, Number(payload.fiber) || 0),
+      Math.max(0, Number(payload.sodium) || 0),
     ],
   ]);
   sheet.getRange(targetRow, 1).setNumberFormat('yyyy-mm-dd');
@@ -1509,7 +1575,8 @@ function handleNutritionUpdate_(payload) {
   const rawId = String(payload.entryId || meal.entryId || '').trim();
   const entryId = rawId && rawId.indexOf('sheet-meal-') !== 0 ? rawId : Utilities.getUuid();
 
-  sheet.getRange(matchedRow, 1, 1, 12).setValues([
+  ensureNutritionExtraColumns_(sheet);
+  sheet.getRange(matchedRow, 1, 1, 14).setValues([
     [
       dateObj,
       sanitizeCellText_(timeStr),
@@ -1523,6 +1590,8 @@ function handleNutritionUpdate_(payload) {
       sanitizeCellText_(meal.source || 'manual'),
       sanitizeCellText_(meal.notes || ''),
       sanitizeCellText_(entryId),
+      Math.max(0, Number(meal.fiber) || 0),
+      Math.max(0, Number(meal.sodium) || 0),
     ],
   ]);
   sheet.getRange(matchedRow, 1).setNumberFormat('yyyy-mm-dd');
@@ -1778,6 +1847,558 @@ function handleActivityDelete_(payload) {
   return jsonResponse_({ ok: true, tab: ACTIVITY_SHEET_NAME, row: matchedRow });
 }
 
+/* ==================== Medication / GLP-1 Log ==================== */
+
+function getOrCreateMedicationSheet_(ss) {
+  let sheet = ss.getSheetByName(MEDICATION_SHEET_NAME);
+  if (!sheet) {
+    sheet = ss.insertSheet(MEDICATION_SHEET_NAME);
+    const headers = [
+      'Date',
+      'Time',
+      'Medication',
+      'Dose (mg)',
+      'Injection Site',
+      'Side Effects',
+      'Food Noise (1-10)',
+      'Notes',
+      'Entry ID',
+    ];
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+    sheet
+      .getRange(1, 1, 1, headers.length)
+      .setFontWeight('bold')
+      .setBackground('#3c5e8f')
+      .setFontColor('#ffffff');
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+function findMedicationRow_(sheet, entryId) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2 || !entryId) return -1;
+  const idCol = sheet.getRange(2, 9, lastRow - 1, 1).getValues();
+  for (let i = idCol.length - 1; i >= 0; i--) {
+    if (String(idCol[i][0] || '').trim() === entryId) return i + 2;
+  }
+  return -1;
+}
+
+function handleMedicationPost_(payload) {
+  const medication = String(payload.medication || '').trim();
+  if (!medication) {
+    return jsonResponse_({ ok: false, error: 'Missing required field: medication' });
+  }
+  const doseMg = Number(payload.doseMg);
+  if (!isFinite(doseMg) || doseMg <= 0) {
+    return jsonResponse_({ ok: false, error: 'Invalid doseMg' });
+  }
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const tz = ss.getSpreadsheetTimeZone();
+  const sheet = getOrCreateMedicationSheet_(ss);
+  const dateStr =
+    String(payload.date || '').trim() || Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+  const dateObj = parseIsoDateLocal_(dateStr);
+  const timeStr =
+    String(payload.time || '').trim() || Utilities.formatDate(new Date(), tz, 'HH:mm');
+  const entryId = String(payload.entryId || '').trim() || Utilities.getUuid();
+  const sideEffects = Array.isArray(payload.sideEffects)
+    ? payload.sideEffects.join(', ')
+    : String(payload.sideEffects || '').trim();
+  const foodNoise = Math.max(1, Math.min(10, Math.round(Number(payload.foodNoise) || 5)));
+  const notes = String(payload.notes || '').trim();
+
+  let targetRow = findMedicationRow_(sheet, entryId);
+  if (targetRow === -1) {
+    targetRow = Math.max(2, sheet.getLastRow() + 1);
+  }
+  sheet.getRange(targetRow, 1, 1, 9).setValues([
+    [
+      dateObj,
+      sanitizeCellText_(timeStr),
+      sanitizeCellText_(medication),
+      doseMg,
+      sanitizeCellText_(payload.site || ''),
+      sanitizeCellText_(sideEffects),
+      foodNoise,
+      sanitizeCellText_(notes),
+      sanitizeCellText_(entryId),
+    ],
+  ]);
+  sheet.getRange(targetRow, 1).setNumberFormat('yyyy-mm-dd');
+  SpreadsheetApp.flush();
+  return jsonResponse_({ ok: true, tab: MEDICATION_SHEET_NAME, row: targetRow });
+}
+
+function handleMedicationDelete_(payload) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const tz = ss.getSpreadsheetTimeZone();
+  const sheet = ss.getSheetByName(MEDICATION_SHEET_NAME);
+  if (!sheet || sheet.getLastRow() < 2) {
+    return jsonResponse_({ ok: true, tab: MEDICATION_SHEET_NAME, row: 0 });
+  }
+
+  const entryId = String(payload.entryId || '').trim();
+  let matchedRow = findMedicationRow_(sheet, entryId);
+
+  if (matchedRow === -1) {
+    const lastRow = sheet.getLastRow();
+    const rows = sheet.getRange(2, 1, lastRow - 1, 9).getValues();
+    const targetDate = String(payload.date || '').trim();
+    const targetMed = String(payload.medication || '').trim().toLowerCase();
+    const targetDose = Number(payload.doseMg) || 0;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const r = rows[i];
+      const rowIso =
+        r[0] instanceof Date && !isNaN(r[0].getTime())
+          ? Utilities.formatDate(r[0], tz, 'yyyy-MM-dd')
+          : String(r[0] || '').trim();
+      if (
+        rowIso === targetDate &&
+        String(r[2] || '').trim().toLowerCase() === targetMed &&
+        Math.abs((Number(r[3]) || 0) - targetDose) < 0.01
+      ) {
+        matchedRow = i + 2;
+        break;
+      }
+    }
+  }
+
+  if (matchedRow >= 2) {
+    sheet.deleteRow(matchedRow);
+    SpreadsheetApp.flush();
+  }
+  return jsonResponse_({ ok: true, tab: MEDICATION_SHEET_NAME, row: matchedRow });
+}
+
+function readMedicationHistory_(ss, tz) {
+  const appRows = readMedicationSheetRows_(ss, tz);
+  const legacyRows = readLegacyMedicationRows_(ss, tz, appRows);
+  const combined = appRows.slice();
+  for (let i = 0; i < legacyRows.length; i++) {
+    const lr = legacyRows[i];
+    let dup = false;
+    for (let j = 0; j < appRows.length; j++) {
+      const ar = appRows[j];
+      if (ar.entryId === lr.entryId) {
+        dup = true;
+        break;
+      }
+      if (Math.abs((ar.doseMg || 0) - (lr.doseMg || 0)) < 0.01) {
+        const delta = medIsoDayDiff_(ar.date, lr.date);
+        if (delta >= -1 && delta <= 6) {
+          dup = true;
+          break;
+        }
+      }
+    }
+    if (!dup) combined.push(lr);
+  }
+  combined.sort(function (a, b) {
+    const c = String(b.date || '').localeCompare(String(a.date || ''));
+    if (c !== 0) return c;
+    return String(b.time || '').localeCompare(String(a.time || ''));
+  });
+  return combined;
+}
+
+function readMedicationSheetRows_(ss, tz) {
+  const rowsOut = [];
+  const sheet = ss.getSheetByName(MEDICATION_SHEET_NAME);
+  if (!sheet || sheet.getLastRow() < 2) return rowsOut;
+  const lastR = sheet.getLastRow();
+  const startR = Math.max(2, lastR - 400);
+  const rows = sheet.getRange(startR, 1, lastR - startR + 1, 9).getValues();
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const r = rows[i];
+    const medication = String(r[2] || '').trim();
+    if (!medication) continue;
+    const rawDate = r[0];
+    const iso =
+      rawDate instanceof Date && !isNaN(rawDate.getTime())
+        ? Utilities.formatDate(rawDate, tz, 'yyyy-MM-dd')
+        : String(rawDate || '').trim();
+    if (!iso) continue;
+    const rawTime = r[1];
+    const timeStr =
+      rawTime instanceof Date && !isNaN(rawTime.getTime())
+        ? Utilities.formatDate(rawTime, tz, 'HH:mm')
+        : String(rawTime || '').trim();
+    rowsOut.push({
+      row: startR + i,
+      entryId: String(r[8] || '').trim() || 'sheet-med-' + (startR + i),
+      date: iso,
+      time: timeStr,
+      medication: medication,
+      doseMg: Math.max(0, round1_(r[3])),
+      site: String(r[4] || '').trim(),
+      sideEffects: String(r[5] || '').trim(),
+      foodNoise: Math.max(1, Math.min(10, Math.round(Number(r[6]) || 5))),
+      notes: String(r[7] || '').trim(),
+    });
+  }
+  return rowsOut;
+}
+
+/* ---------- Legacy Retatrutide dose import (Dashboard weekly summaries + dose tables) ---------- */
+
+const MED_MONTHS_ = {
+  jan: 0,
+  feb: 1,
+  mar: 2,
+  apr: 3,
+  may: 4,
+  jun: 5,
+  jul: 6,
+  aug: 7,
+  sep: 8,
+  oct: 9,
+  nov: 10,
+  dec: 11,
+};
+const MED_MONTH_RE_ = '(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\.?';
+const MED_WEEKDAY_RE_ = '(?:sun|mon|tue|wed|thu|fri|sat)[a-z]*\\.?';
+
+function medPad2_(n) {
+  return n < 10 ? '0' + n : String(n);
+}
+
+function medIsoFromYmd_(year, monthIndex, day) {
+  const dt = new Date(Date.UTC(year, monthIndex, day));
+  if (
+    dt.getUTCFullYear() !== year ||
+    dt.getUTCMonth() !== monthIndex ||
+    dt.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return year + '-' + medPad2_(monthIndex + 1) + '-' + medPad2_(day);
+}
+
+function medIsoDayDiff_(aIso, bIso) {
+  const a = Date.parse(String(aIso) + 'T00:00:00Z');
+  const b = Date.parse(String(bIso) + 'T00:00:00Z');
+  if (isNaN(a) || isNaN(b)) return 9999;
+  return Math.round((a - b) / 86400000);
+}
+
+function medNearestYearIso_(monthIndex, day, refIso) {
+  const refYear = Number(String(refIso || '').slice(0, 4)) || new Date().getFullYear();
+  let bestIso = null;
+  let bestDist = Infinity;
+  for (let i = -1; i <= 1; i++) {
+    const iso = medIsoFromYmd_(refYear + i, monthIndex, day);
+    if (!iso) continue;
+    const dist = Math.abs(medIsoDayDiff_(iso, refIso));
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestIso = iso;
+    }
+  }
+  return bestIso;
+}
+
+function parseDoseNumber_(raw) {
+  if (typeof raw === 'number') {
+    return raw > 0 && raw <= 100 ? Math.round(raw * 100) / 100 : null;
+  }
+  const text = String(raw || '').trim();
+  if (!text || /^(pending|—|-|n\/a|none)$/i.test(text)) return null;
+  const m =
+    text.match(/^(\d+(?:\.\d+)?)\s*mg\b/i) ||
+    text.match(/^(\d+(?:\.\d+)?)$/) ||
+    text.match(/(\d+(?:\.\d+)?)\s*mg\b/i);
+  if (!m) return null;
+  const mg = Number(m[1]);
+  if (!isFinite(mg) || mg <= 0 || mg > 100) return null;
+  return Math.round(mg * 100) / 100;
+}
+
+function resolveWeekStartFromLabel_(label, refIso) {
+  const text = String(label || '').trim();
+  const m = text.match(new RegExp('^Wk of\\s+' + MED_MONTH_RE_ + '\\s+(\\d{1,2})(?:,?\\s*(\\d{4}))?', 'i'));
+  if (!m) return null;
+  const mo = MED_MONTHS_[m[1].slice(0, 3).toLowerCase()];
+  const day = Number(m[2]);
+  if (mo === undefined || !day) return null;
+  if (m[3]) return medIsoFromYmd_(Number(m[3]), mo, day);
+  return medNearestYearIso_(mo, day, refIso);
+}
+
+function extractTakenDateFromNote_(note, weekStartIso) {
+  const text = String(note || '');
+  const taken = text.match(
+    new RegExp(
+      '\\btaken\\s+(?:on\\s+)?(?:' +
+        MED_WEEKDAY_RE_ +
+        ',?\\s+)?' +
+        MED_MONTH_RE_ +
+        ',?\\s+(\\d{1,2})\\b',
+      'i'
+    )
+  );
+  if (taken) {
+    const mo = MED_MONTHS_[taken[1].slice(0, 3).toLowerCase()];
+    const day = Number(taken[2]);
+    if (mo !== undefined && day >= 1 && day <= 31) {
+      const refYear = Number(String(weekStartIso).slice(0, 4));
+      let bestIso = null;
+      let bestDist = Infinity;
+      for (let i = -1; i <= 1; i++) {
+        const iso = medIsoFromYmd_(refYear + i, mo, day);
+        if (!iso) continue;
+        const dist = Math.abs(medIsoDayDiff_(iso, weekStartIso));
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIso = iso;
+        }
+      }
+      if (bestIso) {
+        const delta = medIsoDayDiff_(bestIso, weekStartIso);
+        if (delta >= -1 && delta <= 7) return bestIso;
+      }
+    }
+  }
+  const numeric = text.match(/\btaken\s+(?:on\s+)?(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?/i);
+  if (numeric) {
+    const mo = Number(numeric[1]) - 1;
+    const day = Number(numeric[2]);
+    let year = numeric[3] ? Number(numeric[3]) : Number(String(weekStartIso).slice(0, 4));
+    if (year < 100) year += 2000;
+    const iso = medIsoFromYmd_(year, mo, day);
+    if (iso) {
+      const delta = medIsoDayDiff_(iso, weekStartIso);
+      if (delta >= -1 && delta <= 7) return iso;
+    }
+  }
+  return null;
+}
+
+function parseFlexibleMedDate_(raw, tz, refIso) {
+  if (raw instanceof Date && !isNaN(raw.getTime())) {
+    return Utilities.formatDate(raw, tz, 'yyyy-MM-dd');
+  }
+  let s = String(raw || '').trim();
+  if (!s) return null;
+  s = s.replace(new RegExp('^' + MED_WEEKDAY_RE_ + ',?\\s+', 'i'), '');
+  let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (m) return medIsoFromYmd_(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  m = s.match(/^(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?/);
+  if (m) {
+    const mo = Number(m[1]) - 1;
+    const day = Number(m[2]);
+    if (m[3]) {
+      let year = Number(m[3]);
+      if (year < 100) year += 2000;
+      return medIsoFromYmd_(year, mo, day);
+    }
+    return medNearestYearIso_(mo, day, refIso);
+  }
+  m = s.match(
+    new RegExp('^' + MED_MONTH_RE_ + '\\s+(\\d{1,2})(?:,?\\s*(\\d{4}))?', 'i')
+  );
+  if (m) {
+    const mo = MED_MONTHS_[m[1].slice(0, 3).toLowerCase()];
+    const day = Number(m[2]);
+    if (mo === undefined) return null;
+    if (m[3]) return medIsoFromYmd_(Number(m[3]), mo, day);
+    return medNearestYearIso_(mo, day, refIso);
+  }
+  m = s.match(
+    new RegExp('^(\\d{1,2})\\s+' + MED_MONTH_RE_ + '(?:,?\\s*(\\d{4}))?', 'i')
+  );
+  if (m) {
+    const day = Number(m[1]);
+    const mo = MED_MONTHS_[m[2].slice(0, 3).toLowerCase()];
+    if (mo === undefined) return null;
+    if (m[3]) return medIsoFromYmd_(Number(m[3]), mo, day);
+    return medNearestYearIso_(mo, day, refIso);
+  }
+  return null;
+}
+
+function findMedDoseHeader_(row) {
+  const cols = { date: -1, dose: -1, med: -1, site: -1, side: -1, noise: -1, notes: -1 };
+  for (let c = 0; c < row.length; c++) {
+    const txt = String(row[c] || '').trim();
+    if (!txt) continue;
+    const low = txt.toLowerCase();
+    if (cols.date === -1 && /^(date|day|injection date|shot date|week of)\b/.test(low)) {
+      cols.date = c;
+    } else if (
+      cols.dose === -1 &&
+      low.indexOf('dose') !== -1 &&
+      !/current|active|next|target|level/.test(low) &&
+      txt.length <= 28
+    ) {
+      cols.dose = c;
+    } else if (
+      cols.med === -1 &&
+      /(medication|\bmed\b|reta|tirzepatide|semaglutide|compound)/.test(low) &&
+      txt.length <= 28
+    ) {
+      cols.med = c;
+    } else if (cols.site === -1 && /(site|location)/.test(low) && txt.length <= 28) {
+      cols.site = c;
+    } else if (cols.side === -1 && /(side effect|symptom)/.test(low) && txt.length <= 28) {
+      cols.side = c;
+    } else if (cols.noise === -1 && /(food noise|noise|craving)/.test(low) && txt.length <= 28) {
+      cols.noise = c;
+    } else if (cols.notes === -1 && /^(notes?|comments?)$/.test(low)) {
+      cols.notes = c;
+    }
+  }
+  if (cols.dose >= 0 && cols.date >= 0) return cols;
+  return null;
+}
+
+function detectMedNameFromRows_(rows, headerRow, sheetName) {
+  const re = /(retatrutide|tirzepatide|semaglutide|ozempic|mounjaro|zepbound|wegovy|saxenda|victoza)/i;
+  for (let r = 0; r <= headerRow && r < rows.length; r++) {
+    for (let c = 0; c < rows[r].length; c++) {
+      const m = String(rows[r][c] || '').match(re);
+      if (m) {
+        const key = m[1].toLowerCase();
+        return key.charAt(0).toUpperCase() + key.slice(1);
+      }
+    }
+  }
+  const sn = String(sheetName || '').match(re);
+  if (sn) {
+    const key = sn[1].toLowerCase();
+    return key.charAt(0).toUpperCase() + key.slice(1);
+  }
+  return 'Retatrutide';
+}
+
+function readLegacyMedicationRows_(ss, tz, appRows) {
+  const out = [];
+  const refIso = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+  const skipNames = {};
+  skipNames[QUEUE_SHEET_NAME] = true;
+  skipNames[LIFT_HISTORY_SHEET_NAME] = true;
+  skipNames[DASHBOARD_SHEET_NAME] = true;
+  skipNames[NUTRITION_SHEET_NAME] = true;
+  skipNames[ACTIVITY_SHEET_NAME] = true;
+  skipNames[MEDICATION_SHEET_NAME] = true;
+  skipNames[SAVED_LIBRARY_SHEET_NAME] = true;
+
+  // 1) Scan other tabs for a dose log table (Date + Dose columns).
+  const sheets = ss.getSheets();
+  for (let s = 0; s < sheets.length; s++) {
+    const sh = sheets[s];
+    const name = sh.getName();
+    if (skipNames[name]) continue;
+    const lastRow = sh.getLastRow();
+    if (lastRow < 2) continue;
+    const isWeekly = name.indexOf('Wk of ') === 0;
+    const maxRows = Math.min(lastRow, isWeekly ? 30 : 200);
+    const lastCol = Math.min(Math.max(sh.getLastColumn(), 1), 14);
+    const values = sh.getRange(1, 1, maxRows, lastCol).getDisplayValues();
+    for (let r = 0; r < values.length; r++) {
+      const cols = findMedDoseHeader_(values[r]);
+      if (!cols) continue;
+      const fallbackMed = detectMedNameFromRows_(values, r, name);
+      let emptyStreak = 0;
+      for (let rr = r + 1; rr < values.length && rr <= r + 70; rr++) {
+        const row = values[rr];
+        let rowHasData = false;
+        for (let c = 0; c < row.length; c++) {
+          if (String(row[c] || '').trim()) {
+            rowHasData = true;
+            break;
+          }
+        }
+        if (!rowHasData) {
+          emptyStreak++;
+          if (emptyStreak >= 3) break;
+          continue;
+        }
+        emptyStreak = 0;
+        const dateIso = parseFlexibleMedDate_(row[cols.date], tz, refIso);
+        const doseMg = parseDoseNumber_(row[cols.dose]);
+        if (!dateIso || doseMg === null) continue;
+        let med = cols.med >= 0 ? String(row[cols.med] || '').trim() : '';
+        if (!med) med = fallbackMed;
+        const site = cols.site >= 0 ? String(row[cols.site] || '').trim() : '';
+        const side = cols.side >= 0 ? String(row[cols.side] || '').trim() : '';
+        const noiseRaw = cols.noise >= 0 ? Number(row[cols.noise]) : NaN;
+        const foodNoise = isFinite(noiseRaw) && noiseRaw > 0 ? Math.max(1, Math.min(10, Math.round(noiseRaw))) : 0;
+        const notes = cols.notes >= 0 ? String(row[cols.notes] || '').trim() : '';
+        out.push({
+          entryId: 'sheet-legacy-' + dateIso + '-' + doseMg,
+          date: dateIso,
+          time: '',
+          medication: med,
+          doseMg: doseMg,
+          site: site,
+          sideEffects: side,
+          foodNoise: foodNoise,
+          notes: notes,
+        });
+      }
+      break; // only first dose table per tab
+    }
+  }
+
+  // 2) Dashboard weekly overview Reta dose summaries ("1.50 mg (+1.0 mg)" etc.).
+  const dash = ss.getSheetByName(DASHBOARD_SHEET_NAME);
+  if (dash && dash.getLastRow() >= 12) {
+    const weekRows = dash.getRange('B12:J24').getDisplayValues();
+    for (let i = 0; i < weekRows.length; i++) {
+      const label = String(weekRows[i][0] || '').trim();
+      if (label.indexOf('Wk of ') !== 0) continue;
+      const retaDose = String(weekRows[i][1] || '').trim();
+      const doseMg = parseDoseNumber_(retaDose);
+      if (doseMg === null) continue;
+      const weekStartIso = resolveWeekStartFromLabel_(label, refIso);
+      if (!weekStartIso) continue;
+      const dateIso = extractTakenDateFromNote_(retaDose, weekStartIso) || weekStartIso;
+
+      // Skip if this week/dose is already covered by a scanned table, the app log, or a prior summary.
+      let covered = false;
+      for (let a = 0; a < appRows.length; a++) {
+        if (
+          Math.abs((appRows[a].doseMg || 0) - doseMg) < 0.01 &&
+          medIsoDayDiff_(appRows[a].date, weekStartIso) >= 0 &&
+          medIsoDayDiff_(appRows[a].date, weekStartIso) <= 6
+        ) {
+          covered = true;
+          break;
+        }
+      }
+      if (!covered) {
+        for (let o = 0; o < out.length; o++) {
+          if (
+            Math.abs((out[o].doseMg || 0) - doseMg) < 0.01 &&
+            medIsoDayDiff_(out[o].date, weekStartIso) >= 0 &&
+            medIsoDayDiff_(out[o].date, weekStartIso) <= 6
+          ) {
+            covered = true;
+            break;
+          }
+        }
+      }
+      if (covered) continue;
+      out.push({
+        entryId: 'sheet-legacy-summary-' + dateIso + '-' + doseMg,
+        date: dateIso,
+        time: '',
+        medication: 'Retatrutide',
+        doseMg: doseMg,
+        site: '',
+        sideEffects: '',
+        foodNoise: 0,
+        notes: 'Imported from Dashboard (' + label + '): ' + retaDose,
+      });
+    }
+  }
+
+  return out;
+}
+
 function readLatestWeight_(ss, tz) {
   return scanWorkbookWeeks_(ss, tz).latestWeight;
 }
@@ -1967,7 +2588,7 @@ function readMultiDayHistory_(ss, tz, precomputedWeekScan) {
   if (nutSheet && nutSheet.getLastRow() >= 2) {
     const lastR = nutSheet.getLastRow();
     const startR = Math.max(2, lastR - 350);
-    const numCols = Math.max(12, nutSheet.getLastColumn());
+    const numCols = Math.max(14, nutSheet.getLastColumn());
     const rows = nutSheet.getRange(startR, 1, lastR - startR + 1, numCols).getValues();
     let backfilledMealIds = false;
     const idColValues = [];
@@ -2021,6 +2642,8 @@ function readMultiDayHistory_(ss, tz, precomputedWeekScan) {
         servingLabel: String(r[8] || '1 serving').trim(),
         source: String(r[9] || 'manual').trim(),
         notes: String(r[10] || '').trim(),
+        fiber: round1_(r[12]),
+        sodium: Math.round(Number(r[13]) || 0),
       });
     }
   }
@@ -2094,5 +2717,6 @@ function readMultiDayHistory_(ss, tz, precomputedWeekScan) {
     weights: weekData.weights,
     steps: steps,
     activities: activities,
+    medications: readMedicationHistory_(ss, tz),
   };
 }

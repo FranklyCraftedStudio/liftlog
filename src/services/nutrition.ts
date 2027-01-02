@@ -75,16 +75,14 @@ function expandUpcEToUpcA(upcE: string): string | null {
   const d6 = upcE[6];
   const check = upcE[7];
 
-  let upcA = '';
-  if (d6 === '0' || d6 === '1' || d6 === '2') {
-    upcA = `${ns}${d1}${d2}${d6}0000${d3}${d4}${d5}${check}`;
-  } else if (d6 === '3') {
-    upcA = `${ns}${d1}${d2}${d3}00000${d4}${d5}${check}`;
-  } else if (d6 === '4') {
-    upcA = `${ns}${d1}${d2}${d3}${d4}00000${d5}${check}`;
-  } else {
-    upcA = `${ns}${d1}${d2}${d3}${d4}${d5}0000${d6}${check}`;
-  }
+  const upcA =
+    d6 === '0' || d6 === '1' || d6 === '2'
+      ? `${ns}${d1}${d2}${d6}0000${d3}${d4}${d5}${check}`
+      : d6 === '3'
+        ? `${ns}${d1}${d2}${d3}00000${d4}${d5}${check}`
+        : d6 === '4'
+          ? `${ns}${d1}${d2}${d3}${d4}00000${d5}${check}`
+          : `${ns}${d1}${d2}${d3}${d4}${d5}0000${d6}${check}`;
   return hasValidGtinCheckDigit(upcA) ? upcA : null;
 }
 
@@ -571,7 +569,7 @@ async function lookupUsdaBarcode(
     fat: round1(fat100),
   };
 
-  let perServing: BarcodeProduct['perServing'] = null;
+  let perServing: BarcodeProduct['perServing'];
   if (servingGrams !== null && servingGrams > 0) {
     const factor = servingGrams / 100;
     perServing = {

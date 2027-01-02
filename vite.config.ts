@@ -43,6 +43,39 @@ export default defineConfig({
         orientation: 'portrait',
         scope: './',
         start_url: './',
+        shortcuts: [
+          {
+            name: 'Today\'s Nutrition',
+            short_name: 'Nutrition',
+            description: 'Open today\'s food log and macro targets',
+            url: './?tab=nutrition',
+            icons: [{ src: './pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+          },
+          {
+            name: 'Log Workout Set',
+            short_name: 'Workout',
+            description: 'Jump straight into the active lifting queue',
+            url: './?tab=queue',
+            icons: [{ src: './pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+          },
+          {
+            name: 'Weekly Stats',
+            short_name: 'Stats',
+            description: 'View TDEE, weight trend, check-in and progress',
+            url: './?tab=stats',
+            icons: [{ src: './pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+          },
+        ],
+        share_target: {
+          action: './?share=1',
+          method: 'GET',
+          enctype: 'application/x-www-form-urlencoded',
+          params: {
+            title: 'title',
+            text: 'text',
+            url: 'url',
+          },
+        },
         icons: [
           {
             src: './icon.svg',

@@ -6,6 +6,7 @@ import type {
   BarcodeProduct,
   ExercisePreference,
   LiftLogBackupData,
+  MedicationLogEntry,
   NutritionLogEntry,
   SavedMeal,
   SessionLogEntry,
@@ -18,9 +19,11 @@ import { exportNativeBackupJson, isNativeAndroidApp } from '../utils/nativeBridg
 import {
   loadActivityBurnLog,
   loadExercisePrefs,
+  loadMedicationLog,
   loadNutritionLog,
   loadSessionLog,
   loadStepsLog,
+  loadWaterByDate,
   loadWeightLog,
   loadWorkoutTemplates,
   saveSettings,
@@ -37,6 +40,8 @@ interface UseBackupOptions {
   activityBurnLog: ActivityBurnEntry[];
   workoutTemplates: WorkoutTemplate[];
   exercisePrefs: Record<string, ExercisePreference>;
+  medicationLog: MedicationLogEntry[];
+  waterByDate: Record<string, number>;
   setSettings: React.Dispatch<React.SetStateAction<AppSettings>>;
   setSavedMeals: React.Dispatch<React.SetStateAction<SavedMeal[]>>;
   setCustomBarcodes: React.Dispatch<React.SetStateAction<Record<string, BarcodeProduct>>>;
@@ -47,6 +52,8 @@ interface UseBackupOptions {
   setActivityBurnLog: React.Dispatch<React.SetStateAction<ActivityBurnEntry[]>>;
   setWorkoutTemplates: React.Dispatch<React.SetStateAction<WorkoutTemplate[]>>;
   setExercisePrefs: React.Dispatch<React.SetStateAction<Record<string, ExercisePreference>>>;
+  setMedicationLog: React.Dispatch<React.SetStateAction<MedicationLogEntry[]>>;
+  setWaterByDate: React.Dispatch<React.SetStateAction<Record<string, number>>>;
   pushLibraryToCloud: (
     nextMeals: SavedMeal[],
     nextBarcodes: Record<string, BarcodeProduct>,
@@ -69,6 +76,8 @@ export function useBackup(opts: UseBackupOptions) {
     activityBurnLog,
     workoutTemplates,
     exercisePrefs,
+    medicationLog,
+    waterByDate,
     setSettings,
     setSavedMeals,
     setCustomBarcodes,
@@ -79,6 +88,8 @@ export function useBackup(opts: UseBackupOptions) {
     setActivityBurnLog,
     setWorkoutTemplates,
     setExercisePrefs,
+    setMedicationLog,
+    setWaterByDate,
     pushLibraryToCloud,
     promoteLocalLogsForCloudSync,
     retryOfflineQueue,
@@ -87,7 +98,7 @@ export function useBackup(opts: UseBackupOptions) {
 
   const handleExportBackup = useCallback(async () => {
     const backup: LiftLogBackupData = {
-      version: 3,
+      version: 4,
       exportedAt: new Date().toISOString(),
       savedMeals,
       customBarcodes,
@@ -97,6 +108,10 @@ export function useBackup(opts: UseBackupOptions) {
       defaultRestSeconds: settings.defaultRestSeconds,
       soundEnabled: settings.soundEnabled,
       hapticsEnabled: settings.hapticsEnabled,
+      showMedicationTracking: settings.showMedicationTracking,
+      waterTargetOz: settings.waterTargetOz,
+      fiberTargetG: settings.fiberTargetG,
+      sodiumLimitMg: settings.sodiumLimitMg,
       nutritionLog,
       sessionLog,
       weightLog,
@@ -104,6 +119,8 @@ export function useBackup(opts: UseBackupOptions) {
       activityBurnLog,
       workoutTemplates,
       exercisePrefs,
+      medicationLog,
+      waterByDate,
     };
 
     const filename = `liftlog-backup-${getTodayISO()}.json`;
@@ -152,12 +169,14 @@ export function useBackup(opts: UseBackupOptions) {
     activityBurnLog,
     customBarcodes,
     exercisePrefs,
+    medicationLog,
     nutritionLog,
     savedMeals,
     sessionLog,
     settings,
     showToast,
     stepsByDate,
+    waterByDate,
     weightLog,
     workoutTemplates,
   ]);
@@ -276,6 +295,33 @@ export function useBackup(opts: UseBackupOptions) {
             setExercisePrefs({ ...loadExercisePrefs(), ...parsed.exercisePrefs });
           }
 
+          const existingMeds = loadMedicationLog();
+          if (Array.isArray(parsed.medicationLog) && parsed.medicationLog.length > 0) {
+            const seenMedIds = new Set(existingMeds.map((m) => m.localId));
+            const medAdditions = parsed.medicationLog
+              .filter((m) => m?.localId && m?.payload?.date && !seenMedIds.has(m.localId))
+              .map((m) => ({ ...m, status: hasCloudUrl ? importedStatus : m.status }));
+            if (medAdditions.length > 0) {
+              importedLogsCount += medAdditions.length;
+              setMedicationLog([...existingMeds, ...medAdditions]);
+            }
+          }
+
+          if (parsed.waterByDate && typeof parsed.waterByDate === 'object') {
+            const nextWater = { ...loadWaterByDate() };
+            let waterAdded = 0;
+            for (const [dateKey, oz] of Object.entries(parsed.waterByDate)) {
+              if (typeof oz === 'number' && oz > 0 && oz > (nextWater[dateKey] ?? 0)) {
+                nextWater[dateKey] = Math.round(oz * 10) / 10;
+                waterAdded += 1;
+              }
+            }
+            if (waterAdded > 0) {
+              importedLogsCount += waterAdded;
+              setWaterByDate(nextWater);
+            }
+          }
+
           const nextTargets =
             typeof parsed.calorieTarget === 'number' ||
             typeof parsed.proteinTarget === 'number' ||
@@ -318,6 +364,22 @@ export function useBackup(opts: UseBackupOptions) {
                 typeof parsed.hapticsEnabled === 'boolean'
                   ? parsed.hapticsEnabled
                   : settings.hapticsEnabled,
+              showMedicationTracking:
+                typeof parsed.showMedicationTracking === 'boolean'
+                  ? parsed.showMedicationTracking
+                  : settings.showMedicationTracking,
+              waterTargetOz:
+                typeof parsed.waterTargetOz === 'number' && parsed.waterTargetOz >= 16
+                  ? Math.round(parsed.waterTargetOz)
+                  : settings.waterTargetOz,
+              fiberTargetG:
+                typeof parsed.fiberTargetG === 'number' && parsed.fiberTargetG >= 5
+                  ? Math.round(parsed.fiberTargetG)
+                  : settings.fiberTargetG,
+              sodiumLimitMg:
+                typeof parsed.sodiumLimitMg === 'number' && parsed.sodiumLimitMg >= 500
+                  ? Math.round(parsed.sodiumLimitMg)
+                  : settings.sodiumLimitMg,
             };
             setSettings(nextSettings);
             saveSettings(nextSettings);
@@ -356,11 +418,13 @@ export function useBackup(opts: UseBackupOptions) {
       setActivityBurnLog,
       setCustomBarcodes,
       setExercisePrefs,
+      setMedicationLog,
       setNutritionLog,
       setSavedMeals,
       setSessionLog,
       setSettings,
       setStepsByDate,
+      setWaterByDate,
       setWeightLog,
       setWorkoutTemplates,
       settings,

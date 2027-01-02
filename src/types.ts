@@ -67,6 +67,8 @@ export interface SheetMultiDayHistory {
     servingLabel: string;
     source: string;
     notes: string;
+    fiber?: number;
+    sodium?: number;
   }>;
   lifts?: Array<{
     tab: string;
@@ -101,6 +103,20 @@ export interface SheetMultiDayHistory {
     source: string;
     notes?: string;
   }>;
+  medications?: MedicationHistoryRow[];
+}
+
+export interface MedicationHistoryRow {
+  row?: number;
+  entryId: string;
+  date: string;
+  time: string;
+  medication: string;
+  doseMg: number;
+  site: string;
+  sideEffects: string;
+  foodNoise: number;
+  notes: string;
 }
 
 export interface QueueApiResponse {
@@ -115,6 +131,7 @@ export interface QueueApiResponse {
     proteinTarget: number;
   };
   history?: SheetMultiDayHistory;
+  medications?: MedicationHistoryRow[];
 }
 
 export interface WeeklySummaryRow {
@@ -264,6 +281,8 @@ export interface NutritionLogPayload {
   source: NutritionSource;
   barcode?: string;
   notes: string;
+  fiber?: number;
+  sodium?: number;
 }
 
 export interface NutritionLogEntry {
@@ -404,6 +423,41 @@ export interface SetDeletePayload {
   weight: number;
 }
 
+/* ==================== Medication / GLP-1 Types ==================== */
+
+export interface MedicationLogPayload {
+  type: 'medication';
+  entryId?: string;
+  date: string;
+  time: string;
+  medication: string;
+  doseMg: number;
+  site: string;
+  sideEffects: string[];
+  /** 1 = quiet, 10 = constant food thoughts */
+  foodNoise: number;
+  notes: string;
+}
+
+export interface MedicationLogEntry {
+  localId: string;
+  loggedAt: string;
+  payload: MedicationLogPayload;
+  status: SyncStatus;
+  tab?: string;
+  row?: number;
+  lastError?: string;
+}
+
+export interface MedicationDeletePayload {
+  type: 'delete_medication';
+  entryId: string;
+  row?: number;
+  date: string;
+  medication: string;
+  doseMg: number;
+}
+
 export interface SyncLibraryPayload {
   type: 'sync_library';
   savedMeals: SavedMeal[];
@@ -423,6 +477,8 @@ export type MiscSyncPayload =
   | WeightLogPayload
   | StepsLogPayload
   | ActivityBurnPayload
+  | MedicationLogPayload
+  | MedicationDeletePayload
   | NutritionUpdatePayload
   | NutritionDeletePayload
   | ActivityDeletePayload
@@ -439,7 +495,7 @@ export interface OfflineMiscEntry {
 }
 
 export interface LiftLogBackupData {
-  version: 1 | 2 | 3;
+  version: 1 | 2 | 3 | 4;
   exportedAt: string;
   savedMeals: SavedMeal[];
   customBarcodes: Record<string, BarcodeProduct>;
@@ -449,6 +505,10 @@ export interface LiftLogBackupData {
   defaultRestSeconds?: number;
   soundEnabled?: boolean;
   hapticsEnabled?: boolean;
+  showMedicationTracking?: boolean;
+  waterTargetOz?: number;
+  fiberTargetG?: number;
+  sodiumLimitMg?: number;
   nutritionLog?: NutritionLogEntry[];
   sessionLog?: SessionLogEntry[];
   weightLog?: WeightLogEntry[];
@@ -456,6 +516,8 @@ export interface LiftLogBackupData {
   activityBurnLog?: ActivityBurnEntry[];
   workoutTemplates?: WorkoutTemplate[];
   exercisePrefs?: Record<string, ExercisePreference>;
+  medicationLog?: MedicationLogEntry[];
+  waterByDate?: Record<string, number>;
 }
 
 export interface BarcodeProduct {
@@ -509,6 +571,11 @@ export interface AppSettings {
   soundEnabled: boolean;
   hapticsEnabled: boolean;
   showMedicationTracking?: boolean;
+  waterTargetOz?: number;
+  fiberTargetG?: number;
+  sodiumLimitMg?: number;
+  medicationName?: string;
+  medicationCadenceDays?: number;
   fitnessGoal?: FitnessGoal;
   onboardingCompleted?: boolean;
 }
