@@ -60,6 +60,7 @@ interface StatsViewProps {
   medicationCadenceDays?: number;
   fitnessGoal?: FitnessGoal;
   todayIso?: string;
+  hapticsEnabled?: boolean;
   onLogMedication?: (payload: Omit<MedicationLogPayload, 'type'>) => void;
   onDeleteMedication?: (entry: MedicationLogEntry) => void;
 }
@@ -124,6 +125,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
   medicationCadenceDays = 7,
   fitnessGoal = 'maintain',
   todayIso,
+  hapticsEnabled = true,
   onLogMedication,
   onDeleteMedication,
 }) => {
@@ -494,7 +496,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
   };
 
   return (
-    <SortableGroup scope="stats-cards" className="gap-4">
+    <SortableGroup scope="stats-cards" hapticsEnabled={hapticsEnabled} className="gap-4">
       {/* Sunday Morning Nutrition Recap Spotlight */}
       <SortableItem id="recap">
       <section className="rounded-2xl border border-emerald-500/35 bg-gradient-to-b from-emerald-500/10 via-zinc-900/95 to-zinc-900/95 p-4 shadow-lg shadow-black/40">
@@ -1136,6 +1138,7 @@ export const StatsView: React.FC<StatsViewProps> = ({
           medicationName={medicationName}
           cadenceDays={medicationCadenceDays}
           todayIso={todayIsoResolved}
+          hapticsEnabled={hapticsEnabled}
           onLogMedication={onLogMedication}
           onDeleteMedication={onDeleteMedication}
         />

@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  AlertTriangle,
   Barcode,
   Bookmark,
   BookmarkCheck,
@@ -28,7 +27,6 @@ import {
 import {
   DEFAULT_BODY_WEIGHT_LB,
   DEFAULT_FIBER_TARGET_G,
-  DEFAULT_SODIUM_LIMIT_MG,
   DEFAULT_WATER_TARGET_OZ,
   getMuscleBadgeStyle,
   getTodayISO,
@@ -46,7 +44,7 @@ import type {
   SessionLogEntry,
   WeightLogEntry,
 } from '../types';
-import { buildMealProteinChips, getHydrationStatus } from '../utils/bodycomp';
+import { getHydrationStatus } from '../utils/bodycomp';
 import {
   buildWeekStripDates,
   formatDateBarLabel,
@@ -99,6 +97,7 @@ interface NutritionViewProps {
   onSetWater?: (dateIso: string, totalOz: number) => void;
   onCopyDayMeals?: (sourceDate: string, targetDate: string) => void;
   onCopyMealToDate?: (sourceDate: string, meal: MealCategory, targetDate: string) => void;
+  showMedicationTracking?: boolean;
   medicationLog?: MedicationLogEntry[];
   medicationName?: string;
   medicationCadenceDays?: number;
@@ -152,10 +151,10 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
   waterByDate = {},
   waterTargetOz = DEFAULT_WATER_TARGET_OZ,
   fiberTargetG = DEFAULT_FIBER_TARGET_G,
-  sodiumLimitMg = DEFAULT_SODIUM_LIMIT_MG,
   onSetWater,
   onCopyDayMeals,
   onCopyMealToDate,
+  showMedicationTracking = false,
   medicationLog = [],
   medicationName,
   medicationCadenceDays,
@@ -258,12 +257,25 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
       }
     : localTotals;
 
-  const mealProteinChips = buildMealProteinChips(entries, selectedDate, proteinTarget);
   const waterConsumedOz = waterByDate[selectedDate] ?? 0;
   const hydration = getHydrationStatus(waterConsumedOz, waterTargetOz);
+  const cupOz = 8;
+  const targetCups = Math.max(1, Math.round(hydration.targetOz / cupOz));
+  const filledCups = Math.max(0, Math.round(waterConsumedOz / cupOz));
+  const displayCups = Math.min(20, Math.max(targetCups, filledCups + (filledCups >= targetCups ? 1 : 0)));
+  const remainingMacroKcal = Math.max(0, calorieTarget - proteinTarget * 4);
+  const fatTargetG = Math.max(
+    25,
+    Math.round(Math.min(calorieTarget * 0.25, remainingMacroKcal * 0.45) / 9)
+  );
+  const carbTargetG = Math.max(
+    20,
+    Math.round(Math.max(0, remainingMacroKcal - fatTargetG * 9) / 4)
+  );
+  const carbPct = Math.min(100, Math.round((totals.carbs / Math.max(1, carbTargetG)) * 100));
+  const fatPct = Math.min(100, Math.round((totals.fat / Math.max(1, fatTargetG)) * 100));
   const fiberPct = Math.min(100, Math.round((totals.fiber / Math.max(1, fiberTargetG)) * 100));
-  const sodiumPct = Math.min(100, Math.round((totals.sodium / Math.max(1, sodiumLimitMg)) * 100));
-  const sodiumOver = totals.sodium > sodiumLimitMg;
+  const fiberHit = totals.fiber >= fiberTargetG && fiberTargetG > 0;
 
   // Burned calories (daily steps + logged workouts) are tracked separately and not added to the food calorie counter
   const workoutCaloriesBurned = todayActivities.reduce(
@@ -618,50 +630,73 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
                 />
               </div>
             </button>
-
-            {/* Carbs & Fat mini strip */}
-            <div className="flex items-center justify-between text-[11px] font-bold tabular-nums text-zinc-400">
-              <span>
-                Carbs <strong className="text-sky-300">{totals.carbs}g</strong>
-              </span>
-              <span>
-                Fat <strong className="text-amber-300">{totals.fat}g</strong>
-              </span>
-            </div>
           </div>
         </div>
 
-        {/* Per-Meal Protein Distribution Chips */}
-        <div className="mt-3.5 grid grid-cols-4 gap-1.5 border-t border-zinc-800/80 pt-2.5">
-          {mealProteinChips.map((chip) => (
-            <div
-              key={chip.meal}
-              className={`rounded-xl border px-1.5 py-1.5 text-center ${
-                chip.hit
-                  ? 'border-emerald-500/40 bg-emerald-500/10'
-                  : 'border-zinc-800 bg-zinc-950/70'
-              }`}
-            >
-              <div className="flex items-center justify-center gap-0.5">
-                <p className="text-[9px] font-bold uppercase tracking-wide text-zinc-400">
-                  {chip.meal}
-                </p>
-                {chip.hit && <Check className="h-2.5 w-2.5 text-emerald-400" strokeWidth={3} />}
-              </div>
-              <p
-                className={`mt-0.5 text-[11px] font-extrabold tabular-nums ${
-                  chip.hit ? 'text-emerald-300' : 'text-zinc-200'
-                }`}
-              >
-                {Math.round(chip.protein)}
-                <span className="font-semibold text-zinc-500">/{chip.target}g</span>
-              </p>
+        {/* Carbs, Fats & Fiber Tracker */}
+        <div className="mt-3.5 grid grid-cols-3 gap-2 border-t border-zinc-800/80 pt-3">
+          <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 px-2.5 py-2">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[10px] font-bold uppercase tracking-wide text-sky-400">
+                Carbs
+              </span>
             </div>
-          ))}
+            <p className="mt-0.5 text-xs font-extrabold tabular-nums text-sky-200">
+              {round1(totals.carbs)}
+              <span className="font-semibold text-zinc-500">/{carbTargetG}g</span>
+            </p>
+            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+              <div
+                className="h-full rounded-full bg-sky-500 transition-all duration-300"
+                style={{ width: `${carbPct}%` }}
+              />
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 px-2.5 py-2">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[10px] font-bold uppercase tracking-wide text-amber-400">
+                Fats
+              </span>
+            </div>
+            <p className="mt-0.5 text-xs font-extrabold tabular-nums text-amber-200">
+              {round1(totals.fat)}
+              <span className="font-semibold text-zinc-500">/{fatTargetG}g</span>
+            </p>
+            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+              <div
+                className="h-full rounded-full bg-amber-500 transition-all duration-300"
+                style={{ width: `${fatPct}%` }}
+              />
+            </div>
+          </div>
+
+          <div
+            className={`rounded-xl border px-2.5 py-2 ${
+              fiberHit
+                ? 'border-lime-500/40 bg-lime-500/10'
+                : 'border-zinc-800 bg-zinc-950/70'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="flex items-center gap-0.5 text-[10px] font-bold uppercase tracking-wide text-lime-400">
+                <Leaf className="h-2.5 w-2.5 text-lime-400" />
+                Fiber
+              </span>
+              {fiberHit && <Check className="h-2.5 w-2.5 text-lime-400" strokeWidth={3} />}
+            </div>
+            <p className="mt-0.5 text-xs font-extrabold tabular-nums text-lime-200">
+              {round1(totals.fiber)}
+              <span className="font-semibold text-zinc-500">/{fiberTargetG}g</span>
+            </p>
+            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+              <div
+                className="h-full rounded-full bg-lime-500 transition-all duration-300"
+                style={{ width: `${fiberPct}%` }}
+              />
+            </div>
+          </div>
         </div>
-        <p className="mt-1.5 text-center text-[10px] text-zinc-500">
-          Per-meal protein anchors · {proteinTarget}g daily target split across 4 meals
-        </p>
       </section>
       </SortableItem>
 
@@ -753,21 +788,23 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
       </section>
       </SortableItem>
 
-      {/* Reta Trend & Active Dose Tracker Card */}
-      <SortableItem id="reta-trend">
-      <RetaTrendCard
-        entries={medicationLog}
-        medicationName={medicationName}
-        cadenceDays={medicationCadenceDays}
-        selectedDate={selectedDate}
-        todayIso={today}
-        hapticsEnabled={hapticsEnabled}
-        onLogMedication={onLogMedication}
-        onOpenFullTracker={onOpenMedicationTracker}
-      />
-      </SortableItem>
+      {/* Reta Trend & Active Dose Tracker Card (shown when medication tracking is enabled) */}
+      {showMedicationTracking && (
+        <SortableItem id="reta-trend">
+        <RetaTrendCard
+          entries={medicationLog}
+          medicationName={medicationName}
+          cadenceDays={medicationCadenceDays}
+          selectedDate={selectedDate}
+          todayIso={today}
+          hapticsEnabled={hapticsEnabled}
+          onLogMedication={onLogMedication}
+          onOpenFullTracker={onOpenMedicationTracker}
+        />
+        </SortableItem>
+      )}
 
-      {/* Hydration, Fiber & Sodium Tracker */}
+      {/* Hydration Tracker (8 oz clickable cups) */}
       <SortableItem id="hydration">
       <section className="rounded-2xl border border-zinc-800/90 bg-zinc-900/90 p-3.5">
         <div className="flex items-center justify-between gap-2">
@@ -776,7 +813,10 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
             Hydration
           </span>
           <span className="text-xs font-extrabold tabular-nums text-sky-200">
-            {hydration.consumedOz} <span className="text-[10px] font-semibold text-zinc-500">/ {hydration.targetOz} oz</span>
+            {filledCups}{' '}
+            <span className="text-[10px] font-semibold text-zinc-500">
+              / {targetCups} cups ({waterConsumedOz} oz)
+            </span>
           </span>
         </div>
         <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-zinc-800">
@@ -786,86 +826,86 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
           />
         </div>
         {onSetWater && (
-          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-            {[8, 16, 24].map((oz) => (
-              <button
-                key={oz}
-                type="button"
-                onClick={() => {
-                  triggerHaptic(8, hapticsEnabled);
-                  onSetWater(selectedDate, waterConsumedOz + oz);
-                }}
-                className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-sky-500/30 bg-sky-500/10 px-2.5 text-[11px] font-extrabold text-sky-200 transition active:scale-95"
-              >
-                <Plus className="h-3 w-3" />
-                {oz} oz
-              </button>
-            ))}
-            {waterConsumedOz > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic(8, hapticsEnabled);
-                  onSetWater(selectedDate, Math.max(0, waterConsumedOz - 8));
-                }}
-                className="min-h-[36px] rounded-xl border border-zinc-700 bg-zinc-950 px-2.5 text-[11px] font-bold text-zinc-400 transition active:scale-95"
-              >
-                −8 oz
-              </button>
-            )}
-            <span className="ml-auto text-[10px] font-semibold text-zinc-500">
-              {hydration.remainingOz > 0 ? `${hydration.remainingOz} oz left` : 'Goal hit ✓'}
-            </span>
-          </div>
+          <>
+            <div className="mt-3 grid grid-cols-6 gap-1.5 sm:grid-cols-7">
+              {Array.from({ length: displayCups }, (_, idx) => {
+                const cupNum = idx + 1;
+                const filled = cupNum <= filledCups;
+                const isBonusCup = cupNum > targetCups && !filled;
+                return (
+                  <button
+                    key={cupNum}
+                    type="button"
+                    aria-label={
+                      filled
+                        ? `Cup ${cupNum} filled (${cupNum * cupOz} oz). Tap to ${
+                            cupNum === filledCups ? 'remove' : `set to ${cupNum} cups`
+                          }.`
+                        : `Fill up to cup ${cupNum} (${cupNum * cupOz} oz)`
+                    }
+                    aria-pressed={filled}
+                    onClick={() => {
+                      triggerHaptic(8, hapticsEnabled);
+                      const nextCups = cupNum === filledCups ? cupNum - 1 : cupNum;
+                      onSetWater(selectedDate, Math.max(0, nextCups * cupOz));
+                    }}
+                    className={`group flex min-h-[44px] flex-col items-center justify-center rounded-xl border transition active:scale-90 ${
+                      filled
+                        ? 'border-sky-400/50 bg-sky-500/15 text-sky-300 shadow-xs shadow-sky-500/10'
+                        : isBonusCup
+                          ? 'border-dashed border-zinc-800 bg-zinc-950/50 text-zinc-600 hover:border-sky-500/35 hover:text-sky-400'
+                          : 'border-zinc-800 bg-zinc-950/80 text-zinc-600 hover:border-sky-500/35 hover:text-zinc-400'
+                    }`}
+                  >
+                    <svg
+                      viewBox="0 0 24 24"
+                      className="h-5 w-5"
+                      fill="none"
+                      aria-hidden="true"
+                    >
+                      {filled && (
+                        <path
+                          d="M6.4 9.5h11.2l-1.1 9.6a1.5 1.5 0 0 1-1.5 1.3H9a1.5 1.5 0 0 1-1.5-1.3L6.4 9.5Z"
+                          fill="currentColor"
+                          fillOpacity="0.45"
+                        />
+                      )}
+                      <path
+                        d="M5 4.5h14l-1.5 14.6a2 2 0 0 1-2 1.8H8.5a2 2 0 0 1-2-1.8L5 4.5Z"
+                        stroke="currentColor"
+                        strokeWidth="1.75"
+                        strokeLinejoin="round"
+                      />
+                      {filled && (
+                        <path
+                          d="M6.3 9.5c1.6-.8 3.2.8 4.8 0 1.6-.8 3.2.8 4.8 0 .6-.3 1.2-.2 1.8 0"
+                          stroke="currentColor"
+                          strokeWidth="1.5"
+                          strokeLinecap="round"
+                        />
+                      )}
+                    </svg>
+                    <span
+                      className={`mt-0.5 text-[9px] font-bold leading-none tabular-nums ${
+                        filled ? 'text-sky-200' : 'text-zinc-600'
+                      }`}
+                    >
+                      {isBonusCup ? '+' : cupNum}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="mt-2 flex items-center justify-between text-[10px] font-semibold text-zinc-500">
+              <span>Tap any cup · 1 cup = {cupOz} oz</span>
+              <span className={filledCups >= targetCups ? 'text-emerald-400' : ''}>
+                {filledCups >= targetCups
+                  ? 'Goal hit ✓'
+                  : `${targetCups - filledCups} cup${targetCups - filledCups === 1 ? '' : 's'} left`}
+              </span>
+            </div>
+          </>
         )}
-
-        <div className="mt-3 grid grid-cols-2 gap-2.5 border-t border-zinc-800/80 pt-3">
-          <div>
-            <div className="flex items-center justify-between text-[11px] font-bold">
-              <span className="flex items-center gap-1 text-lime-300">
-                <Leaf className="h-3 w-3 text-lime-400" /> Fiber
-              </span>
-              <span className="tabular-nums text-lime-200">
-                {round1(totals.fiber)}
-                <span className="text-zinc-500">/{fiberTargetG}g</span>
-              </span>
-            </div>
-            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
-              <div
-                className="h-full rounded-full bg-lime-500 transition-all duration-300"
-                style={{ width: `${fiberPct}%` }}
-              />
-            </div>
-          </div>
-          <div>
-            <div className="flex items-center justify-between text-[11px] font-bold">
-              <span className="flex items-center gap-1 text-rose-300">
-                {sodiumOver ? (
-                  <AlertTriangle className="h-3 w-3 text-rose-400" />
-                ) : (
-                  <Flame className="h-3 w-3 text-rose-400" />
-                )}
-                Sodium
-              </span>
-              <span className={`tabular-nums ${sodiumOver ? 'text-rose-300' : 'text-rose-200'}`}>
-                {totals.sodium.toLocaleString()}
-                <span className="text-zinc-500">/{sodiumLimitMg.toLocaleString()}mg</span>
-              </span>
-            </div>
-            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
-              <div
-                className={`h-full rounded-full transition-all duration-300 ${
-                  sodiumOver ? 'bg-rose-500' : 'bg-rose-400/80'
-                }`}
-                style={{ width: `${sodiumPct}%` }}
-              />
-            </div>
-          </div>
-        </div>
-        <p className="mt-2 text-[10px] leading-relaxed text-zinc-500">
-          Fiber &amp; sodium totals come from optional fields in the manual meal form (and any
-          saved/imported values). Water is stored locally per day.
-        </p>
       </section>
       </SortableItem>
 

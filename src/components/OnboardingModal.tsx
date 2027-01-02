@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowRight, Check, Dumbbell, Flame, Scale, Sparkles, Target } from 'lucide-react';
 import type { FitnessGoal } from '../types';
+import { useModalBackHandler } from '../utils/backStack';
 import { computeStarterTargets } from '../utils/tdee';
 
 interface OnboardingModalProps {
@@ -34,12 +35,21 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   onComplete,
   onSkip,
 }) => {
-  const [weightLb, setWeightLb] = useState<number>(
-    initialWeightLb > 60 && initialWeightLb < 500 ? initialWeightLb : 180
-  );
+  const initialSafeWeight =
+    initialWeightLb > 60 && initialWeightLb < 500 ? initialWeightLb : 180;
+  const [weightDraft, setWeightDraft] = useState<string>(String(initialSafeWeight));
   const [goal, setGoal] = useState<FitnessGoal>(initialGoal);
 
-  const targets = useMemo(() => computeStarterTargets(weightLb, goal), [weightLb, goal]);
+  useModalBackHandler(open, onSkip);
+
+  const parsedWeight = Number(weightDraft);
+  const weightIsValid = Number.isFinite(parsedWeight) && parsedWeight >= 70 && parsedWeight <= 450;
+  const effectiveWeightLb = weightIsValid ? parsedWeight : initialSafeWeight;
+
+  const targets = useMemo(
+    () => computeStarterTargets(effectiveWeightLb, goal),
+    [effectiveWeightLb, goal]
+  );
 
   if (!open) return null;
 
@@ -49,8 +59,9 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label="Welcome to LiftLog"
-        className="animate-sheet-up pb-safe w-full max-w-md rounded-t-3xl border border-emerald-500/35 bg-zinc-900 p-5 shadow-2xl sm:rounded-3xl"
+        className="animate-sheet-up pb-safe flex max-h-[92dvh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl border border-emerald-500/35 bg-zinc-900 shadow-2xl sm:rounded-3xl"
       >
+        <div className="app-scroll overflow-y-auto p-5">
         <div className="mb-4 flex items-center gap-3">
           <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-emerald-500/40 bg-emerald-500/15 text-emerald-400">
             <Dumbbell className="h-6 w-6" />
@@ -81,13 +92,19 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                 min={70}
                 max={450}
                 step="any"
-                value={weightLb}
+                placeholder="180"
+                value={weightDraft}
                 onFocus={(e) => e.currentTarget.select()}
-                onChange={(e) => setWeightLb(Math.max(0, Number(e.target.value) || 0))}
-                className="w-28 bg-transparent text-3xl font-black tabular-nums text-white outline-none"
+                onChange={(e) => setWeightDraft(e.target.value)}
+                className="w-28 bg-transparent text-3xl font-black tabular-nums text-white outline-none placeholder:text-zinc-600"
               />
               <span className="text-sm font-bold text-zinc-500">lb</span>
             </div>
+            {weightDraft.trim() !== '' && !weightIsValid && (
+              <p className="mt-1 text-[11px] font-semibold text-amber-300">
+                Enter a weight between 70 and 450 lb (using {initialSafeWeight} lb until valid)
+              </p>
+            )}
           </div>
 
           {/* Primary Goal */}
@@ -162,7 +179,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
               type="button"
               onClick={() =>
                 onComplete({
-                  bodyWeightLb: weightLb >= 70 && weightLb <= 450 ? weightLb : 180,
+                  bodyWeightLb: effectiveWeightLb,
                   goal,
                   calorieTarget: targets.calorieTarget,
                   proteinTarget: targets.proteinTarget,
@@ -180,7 +197,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                 type="button"
                 onClick={() =>
                   onComplete({
-                    bodyWeightLb: weightLb >= 70 && weightLb <= 450 ? weightLb : 180,
+                    bodyWeightLb: effectiveWeightLb,
                     goal,
                     calorieTarget: targets.calorieTarget,
                     proteinTarget: targets.proteinTarget,
@@ -189,7 +206,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                 }
                 className="flex min-h-[42px] items-center justify-center rounded-xl border border-zinc-700 bg-zinc-800 px-3 text-xs font-bold text-zinc-200 transition hover:bg-zinc-700 active:scale-95"
               >
-                Connect Sheet / AI Key
+                Sync &amp; AI Settings
               </button>
               <button
                 type="button"
@@ -200,6 +217,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
               </button>
             </div>
           </div>
+        </div>
         </div>
       </div>
     </div>

@@ -31,6 +31,7 @@ interface SessionLogViewProps {
   activityBurnLog: ActivityBurnEntry[];
   pendingCount: number;
   isRetrying: boolean;
+  hapticsEnabled?: boolean;
   onRetryOffline: () => void;
   onClearSession: () => void;
   onOpenDay: (dateIso: string) => void;
@@ -60,6 +61,7 @@ export const SessionLogView: React.FC<SessionLogViewProps> = ({
   activityBurnLog,
   pendingCount,
   isRetrying,
+  hapticsEnabled = true,
   onRetryOffline,
   onClearSession,
   onOpenDay,
@@ -226,7 +228,7 @@ export const SessionLogView: React.FC<SessionLogViewProps> = ({
               </p>
             </div>
           ) : (
-            <SortableGroup scope="session-day-cards" className="gap-3">
+            <SortableGroup scope="session-day-cards" hapticsEnabled={hapticsEnabled} className="gap-3">
               {allDayGroups.map((day) => (
                 <SortableItem key={day.date} id={day.date}>
                 <section className="space-y-3 rounded-2xl border border-zinc-800/90 bg-zinc-900/90 p-3.5">

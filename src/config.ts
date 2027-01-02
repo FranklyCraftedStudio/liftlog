@@ -111,8 +111,8 @@ export const ACTIVITY_BURN_KINDS = [
 export const ACTIVITY_INTENSITIES = ['Light', 'Moderate', 'Vigorous'] as const;
 
 export function calculateStepCalories(steps: number, weightLb: number): number {
-  const safeSteps = Math.max(0, Math.round(steps));
-  const safeWeight = weightLb > 60 && weightLb < 500 ? weightLb : DEFAULT_BODY_WEIGHT_LB;
+  const safeSteps = Number.isFinite(steps) ? Math.max(0, Math.round(steps)) : 0;
+  const safeWeight = Number.isFinite(weightLb) && weightLb > 60 && weightLb < 500 ? weightLb : DEFAULT_BODY_WEIGHT_LB;
   // Standard walking energy expenditure (~0.04 kcal/step at 180 lb)
   return Math.round(safeSteps * safeWeight * 0.00022);
 }
@@ -123,9 +123,9 @@ export function estimateActivityCalories(
   intensity: 'Light' | 'Moderate' | 'Vigorous',
   weightLb: number
 ): number {
-  const mins = Math.max(0, durationMinutes);
+  const mins = Number.isFinite(durationMinutes) ? Math.max(0, durationMinutes) : 0;
   const weightKg =
-    (weightLb > 60 && weightLb < 500 ? weightLb : DEFAULT_BODY_WEIGHT_LB) * 0.453592;
+    (Number.isFinite(weightLb) && weightLb > 60 && weightLb < 500 ? weightLb : DEFAULT_BODY_WEIGHT_LB) * 0.453592;
 
   const baseMetByKind: Record<string, Record<'Light' | 'Moderate' | 'Vigorous', number>> = {
     Weightlifting: { Light: 3.5, Moderate: 4.5, Vigorous: 6.0 },

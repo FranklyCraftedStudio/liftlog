@@ -415,6 +415,7 @@ export const RetaTrendCard: React.FC<RetaTrendCardProps> = ({
               </span>
               <input
                 type="date"
+                max={todayIso}
                 value={dateDraft}
                 onChange={(e) => setDateDraft(e.target.value)}
                 className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-xs font-bold text-white focus:border-sky-500 focus:outline-none"

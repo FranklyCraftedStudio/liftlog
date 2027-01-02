@@ -866,4 +866,72 @@ describe('Sprint 1 & 2: Adaptive TDEE edge cases, check-in, double progression &
     assert.deepEqual(moveIdInOrder(['a', 'b', 'c'], 'c', 'down'), ['a', 'b', 'c']);
     assert.deepEqual(moveIdInOrder(['a', 'b', 'c'], 'a', 'down'), ['b', 'a', 'c']);
   });
+
+  it('fixes maintain-goal check-in sign, 2-weigh-in trends, NaN guards, and rep-nudge branch', () => {
+    const today = '2027-01-14';
+    const dailyNutrition: DailyNutritionStat[] = [];
+    for (let i = 0; i < 7; i++) {
+      dailyNutrition.push({
+        date: shiftIsoDate(today, -i),
+        calories: 2200,
+        protein: 160,
+        carbs: 200,
+        fat: 70,
+        meals: 3,
+      });
+    }
+    // Only 2 weigh-ins (7 days apart) dropping 1.2 lb/wk -> must NOT be 0 and must recommend +kcal for maintain!
+    const twoWeights: WeightLogEntry[] = [
+      { date: '2027-01-07', weight: 181.2, loggedAt: '2027-01-07T08:00:00Z', status: 'mock' },
+      { date: '2027-01-14', weight: 180.0, loggedAt: '2027-01-14T08:00:00Z', status: 'mock' },
+    ];
+    const checkIn = buildWeeklyCheckIn({
+      dailyNutrition,
+      weightLog: twoWeights,
+      calorieTarget: 2200,
+      proteinTarget: 150,
+      goal: 'maintain',
+      todayIso: today,
+    });
+    assert.equal(checkIn.status, 'losing_fast');
+    assert.ok(checkIn.weeklyWeightChangeLb !== null && checkIn.weeklyWeightChangeLb < -1.0);
+    assert.ok(
+      checkIn.suggestedCalorieTarget > 2200,
+      `Expected positive calorie adjustment when losing on maintain, got ${checkIn.suggestedCalorieTarget}`
+    );
+
+    // NaN safety
+    assert.equal(calculateStepCalories(Number.NaN, 180), 0);
+    assert.equal(estimateActivityCalories('Running', Number.NaN, 'Moderate', 180), 0);
+    const nanPlates = calculatePlatesPerSide(Number.NaN, 45);
+    assert.equal(nanPlates.targetWeight, 45);
+    assert.equal(nanPlates.remainderTotal, 0);
+
+    // Progressive overload rep-nudge branch when hitting exact sets/reps/weight at RIR 1
+    const nudge = computeProgressiveOverloadNudge(
+      {
+        id: 'q1',
+        date: '2027-01-14',
+        muscleGroup: 'Chest',
+        exercise: 'Bench Press',
+        sets: 3,
+        reps: 8,
+        weight: 185,
+      },
+      [
+        {
+          date: '2027-01-10',
+          sets: 3,
+          topWeight: 185,
+          topReps: 8,
+          rir: '1',
+          volume: 3 * 8 * 185,
+          est1Rm: 234,
+        },
+      ]
+    );
+    assert.ok(nudge);
+    assert.equal(nudge?.suggestedReps, 9);
+    assert.equal(nudge?.suggestedWeightLb, undefined);
+  });
 });

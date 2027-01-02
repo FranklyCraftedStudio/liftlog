@@ -146,13 +146,18 @@ export function computeMusclePreservation(params: {
       : Math.min(1, avgProtein / Math.max(1, params.proteinTarget)) * 35;
 
   // ---- Weight trend safety ----
-  const weights = params.weightLog
-    .filter((w) => w.date <= todayIso && w.date >= shiftIsoDate(todayIso, -20) && w.weight > 60 && w.weight < 500)
-    .sort((a, b) => a.date.localeCompare(b.date));
+  const weightsByDate = new Map<string, WeightLogEntry>();
+  for (const w of params.weightLog) {
+    if (w.date <= todayIso && w.date >= shiftIsoDate(todayIso, -20) && w.weight > 60 && w.weight < 500) {
+      weightsByDate.set(w.date, w);
+    }
+  }
+  const weights = Array.from(weightsByDate.values()).sort((a, b) => a.date.localeCompare(b.date));
   let weightRateLbPerWeek: number | null = null;
   if (weights.length >= 2) {
-    const firstBand = weights.slice(0, Math.min(3, weights.length));
-    const lastBand = weights.slice(-Math.min(3, weights.length));
+    const bandSize = Math.min(3, Math.floor(weights.length / 2));
+    const firstBand = weights.slice(0, bandSize);
+    const lastBand = weights.slice(-bandSize);
     const firstAvg = firstBand.reduce((s, w) => s + w.weight, 0) / firstBand.length;
     const lastAvg = lastBand.reduce((s, w) => s + w.weight, 0) / lastBand.length;
     const span = Math.max(

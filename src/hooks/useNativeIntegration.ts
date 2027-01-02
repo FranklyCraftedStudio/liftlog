@@ -368,6 +368,9 @@ export function useNativeIntegration(opts: UseNativeIntegrationOptions) {
     };
   }, [handleSaveSteps, handleSyncNativeSteps, setSelectedNutritionDate, setTodayIso]);
 
+  const handleSaveStepsRef = useRef(handleSaveSteps);
+  handleSaveStepsRef.current = handleSaveSteps;
+
   // Auto-read Samsung Health / hardware steps on launch & stream live step updates while foregrounded
   useEffect(() => {
     if (!isNativeAndroidApp()) return;
@@ -391,13 +394,13 @@ export function useNativeIntegration(opts: UseNativeIntegrationOptions) {
         lastSynced.date === nowToday ? res.steps - lastSynced.steps : res.steps;
 
       if (deltaFromCloud >= 250) {
-        handleSaveSteps(res.steps, burn, {
+        handleSaveStepsRef.current(res.steps, burn, {
           dateOverride: nowToday,
           source: 'health_sync',
           silent: true,
         });
       } else {
-        handleSaveSteps(res.steps, burn, {
+        handleSaveStepsRef.current(res.steps, burn, {
           dateOverride: nowToday,
           source: 'health_sync',
           silent: true,
@@ -410,7 +413,7 @@ export function useNativeIntegration(opts: UseNativeIntegrationOptions) {
         const capturedBurn = burn;
         stepCloudSyncTimerRef.current = window.setTimeout(() => {
           stepCloudSyncTimerRef.current = null;
-          handleSaveSteps(capturedSteps, capturedBurn, {
+          handleSaveStepsRef.current(capturedSteps, capturedBurn, {
             dateOverride: nowToday,
             source: 'health_sync',
             silent: true,

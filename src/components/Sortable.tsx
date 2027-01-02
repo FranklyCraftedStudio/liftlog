@@ -11,6 +11,7 @@ import React, {
 } from 'react';
 import { GripHorizontal } from 'lucide-react';
 import {
+  CARD_ORDER_RESET_EVENT,
   loadCardOrder,
   mergeOrder,
   moveIdInOrder,
@@ -97,6 +98,13 @@ export const SortableGroup: React.FC<SortableGroupProps> = ({
     loadedScopeRef.current = scope;
     setStoredOrder(scope ? loadCardOrder(scope) : []);
   }, [scope]);
+
+  useEffect(() => {
+    if (controlled || !scope || typeof window === 'undefined') return;
+    const onReset = () => setStoredOrder([]);
+    window.addEventListener(CARD_ORDER_RESET_EVENT, onReset);
+    return () => window.removeEventListener(CARD_ORDER_RESET_EVENT, onReset);
+  }, [controlled, scope]);
 
   const [registeredIds, setRegisteredIds] = useState<string[]>([]);
 

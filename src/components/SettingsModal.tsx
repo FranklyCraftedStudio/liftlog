@@ -8,6 +8,7 @@ import {
   Flame,
   KeyRound,
   Link2,
+  RotateCcw,
   Smartphone,
   Syringe,
   Upload,
@@ -26,6 +27,8 @@ import {
 } from '../config';
 import type { AppSettings } from '../types';
 import { useModalBackHandler } from '../utils/backStack';
+import { clearAllCardOrders } from '../utils/cardOrder';
+import { shiftIsoDate, toLocalISO } from '../utils/date';
 import { playRestCompleteCue, triggerHaptic, unlockAudio } from '../utils/feedback';
 
 interface SettingsModalProps {
@@ -39,7 +42,7 @@ interface SettingsModalProps {
   isSyncing: boolean;
   onClose: () => void;
   onSave: (next: AppSettings) => void;
-  onTestSheetUrl: (candidateUrl: string) => void;
+  onTestSheetUrl: (candidateUrl: string, candidateSecret?: string) => void;
   onExportBackup: () => void;
   onImportBackup: (file: File) => void;
 }
@@ -93,11 +96,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [medicationCadenceDays, setMedicationCadenceDays] = useState(
     settings.medicationCadenceDays ?? DEFAULT_MEDICATION_CADENCE_DAYS
   );
+  const [streakCarryoverDays, setStreakCarryoverDays] = useState(
+    settings.streakCarryoverDays ?? 0
+  );
+  const [layoutResetDone, setLayoutResetDone] = useState(false);
 
   useModalBackHandler(open, onClose);
 
+  const wasOpenRef = useRef(false);
   useEffect(() => {
-    if (open) {
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (justOpened) {
       setApiUrl(settings.apiUrl);
       setApiSecret(settings.apiSecret ?? '');
       setGeminiApiKey(settings.geminiApiKey);
@@ -114,6 +124,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setSodiumLimitMg(settings.sodiumLimitMg ?? DEFAULT_SODIUM_LIMIT_MG);
       setMedicationName(settings.medicationName ?? DEFAULT_MEDICATION_NAME);
       setMedicationCadenceDays(settings.medicationCadenceDays ?? DEFAULT_MEDICATION_CADENCE_DAYS);
+      setStreakCarryoverDays(settings.streakCarryoverDays ?? 0);
+      setLayoutResetDone(false);
     }
   }, [open, settings]);
 
@@ -123,40 +135,47 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
+    const safeCarryover = Math.max(0, Math.min(10000, Math.round(streakCarryoverDays || 0)));
+    const carryoverEndDate =
+      safeCarryover > 0
+        ? settings.streakCarryoverEndDate ?? shiftIsoDate(toLocalISO(new Date()), -1)
+        : undefined;
     onSave({
       apiUrl: apiUrl.trim(),
       apiSecret: apiSecret.trim(),
       geminiApiKey: geminiApiKey.trim(),
       usdaApiKey: usdaApiKey.trim(),
-      calorieTarget: Math.max(500, Math.round(calorieTarget || 2200)),
-      proteinTarget: Math.max(20, Math.round(proteinTarget || 150)),
+      calorieTarget: Math.max(500, Math.min(10000, Math.round(calorieTarget || 2200))),
+      proteinTarget: Math.max(20, Math.min(600, Math.round(proteinTarget || 150))),
       defaultBodyWeightLb:
-        defaultBodyWeightLb > 60 && defaultBodyWeightLb < 500
-          ? Math.round(defaultBodyWeightLb * 10) / 10
+        defaultBodyWeightLb > 0
+          ? Math.round(Math.max(65, Math.min(495, defaultBodyWeightLb)) * 10) / 10
           : DEFAULT_BODY_WEIGHT_LB,
       defaultRestSeconds,
       soundEnabled,
       hapticsEnabled,
       showMedicationTracking,
       waterTargetOz:
-        waterTargetOz >= 16 && waterTargetOz <= 400
-          ? Math.round(waterTargetOz)
+        waterTargetOz > 0
+          ? Math.max(16, Math.min(400, Math.round(waterTargetOz)))
           : DEFAULT_WATER_TARGET_OZ,
       fiberTargetG:
-        fiberTargetG >= 5 && fiberTargetG <= 120
-          ? Math.round(fiberTargetG)
+        fiberTargetG > 0
+          ? Math.max(5, Math.min(120, Math.round(fiberTargetG)))
           : DEFAULT_FIBER_TARGET_G,
       sodiumLimitMg:
-        sodiumLimitMg >= 500 && sodiumLimitMg <= 8000
-          ? Math.round(sodiumLimitMg)
+        sodiumLimitMg > 0
+          ? Math.max(500, Math.min(8000, Math.round(sodiumLimitMg)))
           : DEFAULT_SODIUM_LIMIT_MG,
       medicationName: medicationName.trim() || DEFAULT_MEDICATION_NAME,
       medicationCadenceDays:
-        medicationCadenceDays >= 1 && medicationCadenceDays <= 30
-          ? Math.round(medicationCadenceDays)
+        medicationCadenceDays > 0
+          ? Math.max(1, Math.min(30, Math.round(medicationCadenceDays)))
           : DEFAULT_MEDICATION_CADENCE_DAYS,
       fitnessGoal: settings.fitnessGoal,
       onboardingCompleted: true,
+      streakCarryoverDays: safeCarryover,
+      streakCarryoverEndDate: carryoverEndDate,
     });
     onClose();
   };
@@ -247,11 +266,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </p>
             {apiUrl.trim() && (
               <div className="mt-2 space-y-2">
-                {sheetSchemaVersion === 1 && (
+                {sheetSchemaVersion !== null && sheetSchemaVersion < 4 && (
                   <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-200">
-                    <strong>Older Apps Script deployment detected:</strong> Your Sheet URL responded,
-                    but Google is still serving an old version without{' '}
-                    <code>Nutrition_Log</code>. In Google Sheets →{' '}
+                    <strong>Older Apps Script deployment detected (v{sheetSchemaVersion}):</strong>{' '}
+                    Update to the latest <code>Code.gs</code> (v4) for faster sync, medication
+                    tracking, and fiber/sodium columns. In Google Sheets →{' '}
                     <strong>Extensions &gt; Apps Script</strong>, paste the latest{' '}
                     <code>Code.gs</code>, then click{' '}
                     <strong>Deploy &gt; Manage deployments &gt; Edit (pencil) &gt; Version: New version &gt; Deploy</strong>.
@@ -260,13 +279,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <button
                   type="button"
                   disabled={isSyncing}
-                  onClick={() => onTestSheetUrl(apiUrl.trim())}
+                  onClick={() => onTestSheetUrl(apiUrl.trim(), apiSecret.trim())}
                   className="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 text-xs font-extrabold text-emerald-300 transition active:scale-95 disabled:opacity-50"
                 >
                   <span>
                     {isSyncing
-                      ? 'Connecting & Creating Sheet Tabs...'
-                      : 'Test Connection & Create Nutrition_Log Tab'}
+                      ? 'Connecting & Syncing Sheet...'
+                      : 'Test Connection & Sync Sheet'}
                   </span>
                 </button>
 
@@ -684,13 +703,69 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     min={1}
                     max={30}
                     step={1}
-                    value={medicationCadenceDays}
+                    value={medicationCadenceDays === 0 ? '' : medicationCadenceDays}
                     onChange={(e) => setMedicationCadenceDays(Number(e.target.value) || 0)}
                     className="mt-1 min-h-[38px] w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 text-xs font-bold tabular-nums text-white focus:border-sky-500 focus:outline-none"
                   />
                 </div>
               </div>
             )}
+
+            {/* Optional Streak Carryover & Reset Card Layout */}
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-2.5">
+                <label
+                  htmlFor="streak-carryover"
+                  className="block text-[10px] font-bold uppercase tracking-wider text-orange-300"
+                >
+                  Prior Streak Days
+                </label>
+                <input
+                  id="streak-carryover"
+                  type="number"
+                  inputMode="numeric"
+                  min={0}
+                  max={10000}
+                  step={1}
+                  placeholder="0"
+                  value={streakCarryoverDays === 0 ? '' : streakCarryoverDays}
+                  onChange={(e) => setStreakCarryoverDays(Math.max(0, Number(e.target.value) || 0))}
+                  className="mt-1 min-h-[38px] w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 text-xs font-bold tabular-nums text-white placeholder:text-zinc-500 focus:border-orange-500 focus:outline-none"
+                />
+                <p className="mt-1 text-[10px] text-zinc-500">
+                  Carry over a streak from another app
+                </p>
+              </div>
+              <div className="flex flex-col justify-between rounded-xl border border-zinc-800 bg-zinc-950/80 p-2.5">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                  Card Order
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic(8, hapticsEnabled);
+                    clearAllCardOrders();
+                    setLayoutResetDone(true);
+                  }}
+                  className="mt-1 flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 text-xs font-bold text-zinc-200 transition hover:bg-zinc-800 active:scale-95"
+                >
+                  {layoutResetDone ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-400" />
+                      <span className="text-emerald-300">Reset!</span>
+                    </>
+                  ) : (
+                    <>
+                      <RotateCcw className="h-3.5 w-3.5 text-zinc-400" />
+                      <span>Reset Layout</span>
+                    </>
+                  )}
+                </button>
+                <p className="mt-1 text-[10px] text-zinc-500">
+                  Restore default card order
+                </p>
+              </div>
+            </div>
 
             <button
               type="button"

@@ -578,6 +578,8 @@ export interface AppSettings {
   medicationCadenceDays?: number;
   fitnessGoal?: FitnessGoal;
   onboardingCompleted?: boolean;
+  streakCarryoverDays?: number;
+  streakCarryoverEndDate?: string;
 }
 
 export interface ToastMessage {

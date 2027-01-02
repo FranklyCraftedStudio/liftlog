@@ -138,7 +138,7 @@ export function loadSettings(): AppSettings {
     showMedicationTracking:
       typeof saved.showMedicationTracking === 'boolean'
         ? saved.showMedicationTracking
-        : Boolean(typeof saved.apiUrl === 'string' && saved.apiUrl.trim().length > 0),
+        : DEFAULT_SETTINGS.showMedicationTracking,
     waterTargetOz:
       typeof saved.waterTargetOz === 'number' &&
       saved.waterTargetOz >= 16 &&
@@ -182,6 +182,18 @@ export function loadSettings(): AppSettings {
               (typeof saved.calorieTarget === 'number' &&
                 saved.calorieTarget !== DEFAULT_SETTINGS.calorieTarget)
           ),
+    streakCarryoverDays:
+      typeof saved.streakCarryoverDays === 'number' &&
+      Number.isFinite(saved.streakCarryoverDays) &&
+      saved.streakCarryoverDays >= 0 &&
+      saved.streakCarryoverDays <= 10000
+        ? Math.round(saved.streakCarryoverDays)
+        : 0,
+    streakCarryoverEndDate:
+      typeof saved.streakCarryoverEndDate === 'string' &&
+      /^\d{4}-\d{2}-\d{2}$/.test(saved.streakCarryoverEndDate)
+        ? saved.streakCarryoverEndDate
+        : undefined,
   };
 }
 

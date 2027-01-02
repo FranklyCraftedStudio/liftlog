@@ -67,10 +67,19 @@ function verifyApiSecret_(providedToken) {
 function sanitizeCellText_(val) {
   const str = String(val === undefined || val === null ? '' : val).trim();
   if (!str) return '';
-  if (/^[=+\-@\t\r]/.test(str)) {
+  if (/^[=+\-@\t\r\n]/.test(str)) {
     return "'" + str;
   }
   return str;
+}
+
+function escapeHtml_(val) {
+  return String(val === undefined || val === null ? '' : val)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function round1_(n) {
@@ -119,7 +128,7 @@ function buildSyncPayload_() {
     customBarcodes: library.customBarcodes,
     targets: library.targets,
     history: history,
-    medications: readMedicationHistory_(ss, tz),
+    medications: history.medications,
   };
 }
 
@@ -178,7 +187,9 @@ function doPost(e) {
   }
 
   const lock = LockService.getScriptLock();
-  lock.waitLock(15000);
+  if (!lock.tryLock(15000)) {
+    return jsonResponse_({ ok: false, error: 'Server busy, please retry' });
+  }
 
   try {
     // Route Nutrition, Weight, Steps, Set Edits/Deletes, Queue Sync, Medication and Workout Burn logs
@@ -420,7 +431,7 @@ function sendSundayNutritionRecap() {
   const trainingHtml = weekRow
     ? '<div style="margin-top:18px;padding:16px;background:#18181b;border:1px solid #27272a;border-radius:12px;">' +
       '<div style="font-size:12px;text-transform:uppercase;letter-spacing:1px;color:#34d399;font-weight:700;margin-bottom:8px;">Weekly Training · ' +
-      weekRow.week +
+      escapeHtml_(weekRow.week) +
       '</div>' +
       '<div style="font-size:14px;color:#f4f4f5;line-height:1.7;">' +
       '<strong>Lifting:</strong> ' +
@@ -436,9 +447,9 @@ function sendSundayNutritionRecap() {
       Number(weekRow.totalMiles || 0).toFixed(2) +
       ' miles<br>' +
       '<strong>7-Day Avg Weight:</strong> ' +
-      (weekRow.avgWeight || '—') +
+      escapeHtml_(weekRow.avgWeight || '—') +
       ' &nbsp;|&nbsp; <strong>Retatrutide:</strong> ' +
-      (weekRow.retaDose || stats.totals.currentRetaDose || '—') +
+      escapeHtml_(weekRow.retaDose || stats.totals.currentRetaDose || '—') +
       '</div></div>'
     : '';
 
@@ -2571,7 +2582,7 @@ function handleSyncLibraryPost_(payload) {
       'meal',
       sanitizeCellText_(m.id || m.name),
       sanitizeCellText_(m.name),
-      String(m.lastUsedAt || m.createdAt || nowIso),
+      sanitizeCellText_(m.lastUsedAt || m.createdAt || nowIso),
       JSON.stringify(m),
     ]);
   }
@@ -2629,10 +2640,17 @@ function readMultiDayHistory_(ss, tz, precomputedWeekScan) {
       }
     }
     if (backfilledMealIds) {
-      try {
-        nutSheet.getRange(startR, 12, idColValues.length, 1).setValues(idColValues);
-      } catch (e) {
-        // Read-only fallback if script lacks edit lock during GET
+      const bfLock = LockService.getScriptLock();
+      if (bfLock.tryLock(2500)) {
+        try {
+          if (nutSheet.getLastRow() === lastR) {
+            nutSheet.getRange(startR, 12, idColValues.length, 1).setValues(idColValues);
+          }
+        } catch (e) {
+          // Read-only fallback if script lacks edit lock during GET
+        } finally {
+          bfLock.releaseLock();
+        }
       }
     }
 
@@ -2695,10 +2713,17 @@ function readMultiDayHistory_(ss, tz, precomputedWeekScan) {
       }
     }
     if (backfilledActIds) {
-      try {
-        actSheet.getRange(startR, 10, actIdCol.length, 1).setValues(actIdCol);
-      } catch (e) {
-        // Ignore read-only fallback
+      const bfLock = LockService.getScriptLock();
+      if (bfLock.tryLock(2500)) {
+        try {
+          if (actSheet.getLastRow() === lastR) {
+            actSheet.getRange(startR, 10, actIdCol.length, 1).setValues(actIdCol);
+          }
+        } catch (e) {
+          // Ignore read-only fallback
+        } finally {
+          bfLock.releaseLock();
+        }
       }
     }
 

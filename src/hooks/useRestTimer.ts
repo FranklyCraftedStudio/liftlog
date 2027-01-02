@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RestTimerState } from '../components/RestTimerBanner';
 import {
   cancelNativeRestNotification,
@@ -107,24 +107,25 @@ export function useRestTimer(options: {
     };
   }, []);
 
+  const lastExerciseNameRef = useRef<string | undefined>(undefined);
+
   const startRestTimer = useCallback(
     (seconds: number, exerciseName?: string, rememberForExercise = false) => {
       const safeSec = Math.max(10, Math.round(seconds));
       const ms = safeSec * 1000;
-      setRestTimer((prev) => {
-        const effectiveExercise = exerciseName ?? prev.exerciseName;
-        if (rememberForExercise && effectiveExercise && onSaveExerciseRestPref) {
-          onSaveExerciseRestPref(effectiveExercise, safeSec);
-        }
-        return {
-          active: true,
-          totalSeconds: safeSec,
-          endTime: Date.now() + ms,
-          remainingMs: ms,
-          paused: false,
-          completed: false,
-          exerciseName: effectiveExercise,
-        };
+      const effectiveExercise = exerciseName ?? lastExerciseNameRef.current;
+      lastExerciseNameRef.current = effectiveExercise;
+      if (rememberForExercise && effectiveExercise && onSaveExerciseRestPref) {
+        onSaveExerciseRestPref(effectiveExercise, safeSec);
+      }
+      setRestTimer({
+        active: true,
+        totalSeconds: safeSec,
+        endTime: Date.now() + ms,
+        remainingMs: ms,
+        paused: false,
+        completed: false,
+        exerciseName: effectiveExercise,
       });
     },
     [onSaveExerciseRestPref]

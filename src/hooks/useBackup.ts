@@ -187,6 +187,9 @@ export function useBackup(opts: UseBackupOptions) {
       reader.onload = () => {
         try {
           const parsed = JSON.parse(String(reader.result)) as Partial<LiftLogBackupData>;
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error('Invalid backup file format');
+          }
           const incomingMeals = Array.isArray(parsed.savedMeals) ? parsed.savedMeals : [];
           const incomingCodes =
             parsed.customBarcodes && typeof parsed.customBarcodes === 'object'

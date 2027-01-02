@@ -304,7 +304,7 @@ export function buildMedicationReportText(
   const last = sorted[0]?.payload.date ?? '—';
   const lines: string[] = [];
   lines.push('LiftLog GLP-1 / Medication Report');
-  lines.push(`Generated: ${options.generatedAt ?? new Date().toISOString().slice(0, 10)}`);
+  lines.push(`Generated: ${options.generatedAt ?? options.todayIso}`);
   lines.push(`Period: ${first} → ${last} (${sorted.length} dose${sorted.length === 1 ? '' : 's'})`);
   lines.push('');
   if (summary.lastDose) {

@@ -97,7 +97,7 @@ import type {
   WorkoutTemplate,
   WorkoutTemplateItem,
 } from './types';
-import { round1, toLocalISO } from './utils/date';
+import { round1, shiftIsoDate, toLocalISO } from './utils/date';
 import { playLogConfirmCue, triggerHaptic, unlockAudio } from './utils/feedback';
 import {
   isNativeAndroidApp,
@@ -168,7 +168,7 @@ import {
   purgeCorruptedLegacyMedicationEntries,
   sanitizeRemoteMedicationRows,
 } from './utils/medicationImport';
-import { computeStreak, DEFAULT_STREAK_CARRYOVER } from './utils/streak';
+import { computeStreak } from './utils/streak';
 
 function makeLocalId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -383,8 +383,21 @@ export function App() {
       setAddMealMode('text');
       setShowAddMeal(true);
     }
-    if (window.location.search) {
-      window.history.replaceState({}, '', window.location.pathname + window.location.hash);
+    const consumedParams = ['tab', 'share', 'text', 'title', 'url', 'shared'];
+    let removedAny = false;
+    for (const key of consumedParams) {
+      if (params.has(key)) {
+        params.delete(key);
+        removedAny = true;
+      }
+    }
+    if (removedAny) {
+      const remainingSearch = params.toString();
+      const nextUrl =
+        window.location.pathname +
+        (remainingSearch ? `?${remainingSearch}` : '') +
+        window.location.hash;
+      window.history.replaceState(window.history.state, '', nextUrl);
     }
   }, []);
 
@@ -598,6 +611,9 @@ export function App() {
         setActivityBurnLog((prev) =>
           prev.map((a) => (a.status === 'pending' ? { ...a, status: 'mock' } : a))
         );
+        setMedicationLog((prev) =>
+          prev.map((m) => (m.status === 'pending' ? { ...m, status: 'mock', lastError: undefined } : m))
+        );
         if (!silent) showToast('Resolved pending logs in Local Mode', 'info');
         return;
       }
@@ -610,14 +626,16 @@ export function App() {
       retryingRef.current = true;
       setIsRetryingOffline(true);
 
-      const remainingSets: OfflineQueueEntry[] = [];
-      const remainingMeals: OfflineNutritionEntry[] = [];
-      const remainingMisc: OfflineMiscEntry[] = [];
+      const settledSetIds = new Set<string>();
+      const settledMealIds = new Set<string>();
+      const settledMiscIds = new Set<string>();
+      let failedCount = 0;
       let syncedCount = 0;
 
       for (const item of currentPending) {
         try {
           const res = await postLoggedSet(trimmedUrl, { ...item.payload, isRetry: true });
+          settledSetIds.add(item.localId);
           syncedCount += 1;
           setSessionLog((prev) =>
             prev.map((entry) =>
@@ -633,7 +651,7 @@ export function App() {
             )
           );
         } catch (err) {
-          remainingSets.push(item);
+          failedCount += 1;
           const msg = err instanceof Error ? err.message : 'Sync failed';
           setSessionLog((prev) =>
             prev.map((entry) =>
@@ -646,6 +664,7 @@ export function App() {
       for (const mealItem of currentPendingMeals) {
         try {
           const res = await postNutritionLog(trimmedUrl, mealItem.payload);
+          settledMealIds.add(mealItem.localId);
           syncedCount += 1;
           setNutritionLog((prev) =>
             prev.map((entry) =>
@@ -661,7 +680,7 @@ export function App() {
             )
           );
         } catch (err) {
-          remainingMeals.push(mealItem);
+          failedCount += 1;
           const msg = err instanceof Error ? err.message : 'Sync failed';
           setNutritionLog((prev) =>
             prev.map((entry) =>
@@ -674,6 +693,7 @@ export function App() {
       for (const miscItem of currentPendingMisc) {
         try {
           const res = await postMiscSyncPayload(trimmedUrl, miscItem.payload);
+          settledMiscIds.add(miscItem.id);
           syncedCount += 1;
           const p = miscItem.payload;
           if (p.type === 'weight') {
@@ -694,6 +714,17 @@ export function App() {
                   : a
               )
             );
+          } else if (p.type === 'medication') {
+            const medId = miscItem.localId ?? p.entryId;
+            if (medId) {
+              setMedicationLog((prev) =>
+                prev.map((m) =>
+                  m.localId === medId || m.payload.entryId === medId
+                    ? { ...m, status: 'synced', row: res.row ?? m.row, lastError: undefined }
+                    : m
+                )
+              );
+            }
           } else if (p.type === 'update_nutrition' && miscItem.localId) {
             setNutritionLog((prev) =>
               prev.map((e) =>
@@ -720,20 +751,27 @@ export function App() {
             saveLibrarySynced(true);
           }
         } catch (err) {
-          if (!isLegacyUnsupportedEndpointError(err)) {
-            remainingMisc.push(miscItem);
+          if (isLegacyUnsupportedEndpointError(err)) {
+            settledMiscIds.add(miscItem.id);
+          } else {
+            failedCount += 1;
           }
         }
       }
 
-      setOfflineQueue(remainingSets);
-      setOfflineNutrition(remainingMeals);
-      setOfflineMisc(remainingMisc);
+      if (settledSetIds.size > 0) {
+        setOfflineQueue((prev) => prev.filter((item) => !settledSetIds.has(item.localId)));
+      }
+      if (settledMealIds.size > 0) {
+        setOfflineNutrition((prev) => prev.filter((item) => !settledMealIds.has(item.localId)));
+      }
+      if (settledMiscIds.size > 0) {
+        setOfflineMisc((prev) => prev.filter((item) => !settledMiscIds.has(item.id)));
+      }
       retryingRef.current = false;
       setIsRetryingOffline(false);
 
-      const totalRemaining =
-        remainingSets.length + remainingMeals.length + remainingMisc.length;
+      const totalRemaining = failedCount;
       if (syncedCount > 0 && totalRemaining === 0) {
         showToast(
           `Synced ${syncedCount} pending item${syncedCount === 1 ? '' : 's'}!`,
@@ -1953,14 +1991,19 @@ export function App() {
   );
 
   const handleTestSheetUrl = useCallback(
-    (candidateUrl: string) => {
+    (candidateUrl: string, candidateSecret?: string) => {
       const trimmed = candidateUrl.trim();
       if (!trimmed) return;
-      const nextSettings = { ...settings, apiUrl: trimmed };
+      const nextSecret =
+        candidateSecret !== undefined ? candidateSecret.trim() : (settings.apiSecret ?? '');
+      const nextSettings = { ...settings, apiUrl: trimmed, apiSecret: nextSecret };
       setSettings(nextSettings);
       saveSettings(nextSettings);
       promoteLocalLogsForCloudSync();
-      void syncQueue(trimmed, true, { mergeLocalLibrary: true }).then(() => {
+      void syncQueue(trimmed, true, {
+        mergeLocalLibrary: true,
+        apiSecretOverride: nextSecret,
+      }).then(() => {
         void retryOfflineQueue(false, trimmed);
       });
     },
@@ -2699,7 +2742,7 @@ export function App() {
         return;
       }
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        enqueueMiscSync(fullPayload);
+        enqueueMiscSync(fullPayload, entryId);
         showToast('Offline — dose queued to sync', 'warning');
         return;
       }
@@ -2711,7 +2754,7 @@ export function App() {
           showToast(`Logged ${fullPayload.medication} ${fullPayload.doseMg} mg`, 'success');
         })
         .catch(() => {
-          enqueueMiscSync(fullPayload);
+          enqueueMiscSync(fullPayload, entryId);
           showToast('Saved dose offline — will retry online', 'warning');
         });
     },
@@ -3127,7 +3170,11 @@ export function App() {
         status: mock ? 'mock' : 'pending',
       };
 
-      setWeightLog((prev) => [newEntry, ...prev.filter((w) => w.date !== date)]);
+      setWeightLog((prev) =>
+        [newEntry, ...prev.filter((w) => w.date !== date)].sort((a, b) =>
+          b.date.localeCompare(a.date)
+        )
+      );
 
       if (mock) {
         showToast(`Logged ${weight.toFixed(1)} lb`, 'success');
@@ -3585,7 +3632,14 @@ export function App() {
         streak={computeStreak(sessionLog, new Date(), {
           nutritionLog,
           dailyNutritionStats: weeklyStats?.dailyNutrition,
-          carryover: DEFAULT_STREAK_CARRYOVER,
+          carryover:
+            settings.streakCarryoverDays && settings.streakCarryoverDays > 0
+              ? {
+                  endDate:
+                    settings.streakCarryoverEndDate ?? shiftIsoDate(todayIso, -1),
+                  days: settings.streakCarryoverDays,
+                }
+              : undefined,
         })}
         onRefresh={handleRefresh}
         onRetryOffline={() => void retryOfflineQueue(false)}
@@ -3887,6 +3941,9 @@ export function App() {
                 onSetWater={handleSetWater}
                 onCopyDayMeals={handleCopyDayMeals}
                 onCopyMealToDate={handleCopyMealToDate}
+                showMedicationTracking={Boolean(
+                  settings.showMedicationTracking || medicationLog.length > 0
+                )}
                 medicationLog={medicationLog}
                 medicationName={settings.medicationName}
                 medicationCadenceDays={settings.medicationCadenceDays}
@@ -3925,6 +3982,7 @@ export function App() {
               medicationCadenceDays={settings.medicationCadenceDays}
               fitnessGoal={settings.fitnessGoal}
               todayIso={todayIso}
+              hapticsEnabled={settings.hapticsEnabled}
               onLogMedication={handleLogMedication}
               onDeleteMedication={handleDeleteMedication}
               onSelectDate={(iso) => {
@@ -3942,6 +4000,7 @@ export function App() {
               activityBurnLog={activityBurnLog}
               pendingCount={totalPendingCount}
               isRetrying={isRetryingOffline}
+              hapticsEnabled={settings.hapticsEnabled}
               onRetryOffline={() => void retryOfflineQueue(false)}
               onClearSession={handleClearSession}
               onOpenDay={(iso) => {

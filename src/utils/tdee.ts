@@ -288,13 +288,18 @@ export function buildWeeklyCheckIn(params: {
   if (tdee) {
     weeklyWeightChangeLb = tdee.weeklyWeightChangeLb;
   } else {
-    const sorted = params.weightLog
-      .filter((w) => w.date <= todayIso && w.weight > 60 && w.weight < 500)
-      .sort((a, b) => a.date.localeCompare(b.date));
+    const byDate = new Map<string, WeightLogEntry>();
+    for (const w of params.weightLog) {
+      if (w.date <= todayIso && w.weight > 60 && w.weight < 500) {
+        byDate.set(w.date, w);
+      }
+    }
+    const sorted = Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
     const recent = sorted.filter((w) => w.date >= shiftIsoDate(todayIso, -13));
     if (recent.length >= 2) {
-      const firstBand = recent.slice(0, Math.min(3, recent.length));
-      const lastBand = recent.slice(-Math.min(3, recent.length));
+      const bandSize = Math.min(3, Math.floor(recent.length / 2));
+      const firstBand = recent.slice(0, bandSize);
+      const lastBand = recent.slice(-bandSize);
       const firstAvg = firstBand.reduce((s, w) => s + w.weight, 0) / firstBand.length;
       const lastAvg = lastBand.reduce((s, w) => s + w.weight, 0) / lastBand.length;
       const spanDays = Math.max(
@@ -362,7 +367,8 @@ export function buildWeeklyCheckIn(params: {
       if (Math.abs(rate) > 0.5) {
         status = rate > 0 ? 'gaining_fast' : 'losing_fast';
         headline = rate > 0 ? 'Drifting upward — trim slightly to maintain' : 'Drifting downward — add slightly to maintain';
-        adjustment = -Math.min(200, Math.max(100, Math.round((rate * 500 * 0.45) / 25) * 25));
+        const mag = Math.min(200, Math.max(100, Math.round((Math.abs(rate) * 500 * 0.45) / 25) * 25));
+        adjustment = rate > 0 ? -mag : mag;
         detail = `Your trend is ${rate > 0 ? '+' : ''}${rate} lb/wk. Small adjustments keep maintenance steady.`;
       } else {
         detail = `Your trend is ${rate > 0 ? '+' : ''}${rate} lb/wk — stable maintenance.`;

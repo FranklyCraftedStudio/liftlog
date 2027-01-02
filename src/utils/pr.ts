@@ -218,8 +218,8 @@ export function calculatePlatesPerSide(
   barWeight: number,
   unit: WeightUnit = 'lb'
 ): PlateLoadout {
-  const safeBar = Math.max(0, barWeight);
-  const safeTarget = Math.max(safeBar, targetWeight);
+  const safeBar = Number.isFinite(barWeight) ? Math.max(0, barWeight) : 0;
+  const safeTarget = Number.isFinite(targetWeight) ? Math.max(safeBar, targetWeight) : safeBar;
   const denom = unit === 'kg' ? KG_PLATES : LB_PLATES;
   const minIncrement = (denom[denom.length - 1] ?? 2.5) * 2;
 
@@ -404,7 +404,7 @@ export function computeProgressiveOverloadNudge(
   const increment = last.topWeight >= 135 ? 5 : 2.5;
   const nextWeight = round1(last.topWeight + increment);
 
-  if (easyEffort || last.topReps >= item.reps + 1 || last.topWeight >= item.weight) {
+  if (easyEffort || last.topReps >= item.reps + 1 || last.topWeight > item.weight) {
     return {
       label: `Hit ${last.sets}×${last.topReps} @ ${last.topWeight} lb last time — try +${increment} lb`,
       suggestedWeightLb: nextWeight,

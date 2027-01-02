@@ -84,9 +84,31 @@ export function saveCardOrder(scope: string, ids: string[]): void {
   }
 }
 
+export const CARD_ORDER_RESET_EVENT = 'liftlog:card-order-reset';
+
 export function clearCardOrder(scope: string): void {
   try {
     localStorage.removeItem(`${STORAGE_PREFIX}${scope}`);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function clearAllCardOrders(): void {
+  try {
+    const toRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith(STORAGE_PREFIX)) {
+        toRemove.push(key);
+      }
+    }
+    for (const key of toRemove) {
+      localStorage.removeItem(key);
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(CARD_ORDER_RESET_EVENT));
+    }
   } catch {
     // Ignore storage errors
   }

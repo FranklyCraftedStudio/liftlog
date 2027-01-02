@@ -57,6 +57,17 @@ function scheduleSentinelReconcile(): void {
 function handleGlobalPopState(): void {
   if (ignoringPopCount > 0) {
     ignoringPopCount -= 1;
+    // If a new modal opened before this async history.back() settled, re-arm the sentinel.
+    if (modalStack.length > 0) {
+      const stillSentinel = Boolean(
+        (window.history.state as { __liftlogModalSentinel?: boolean } | null)
+          ?.__liftlogModalSentinel
+      );
+      if (!stillSentinel) {
+        hasHistorySentinel = false;
+        pushHistorySentinel();
+      }
+    }
     return;
   }
 

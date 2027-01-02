@@ -99,12 +99,23 @@ async function fetchSyncData(
         Array.isArray(data?.exercises) ||
         typeof data?.schemaVersion === 'number';
       if (looksLikeSyncPayload) return validate(data);
-      postFetchUnsupportedUrls.add(trimmedUrl);
+      const isLegacyPostUnsupported =
+        data &&
+        data.ok === false &&
+        typeof data.error === 'string' &&
+        /Missing required field: exercise/i.test(data.error);
+      if (isLegacyPostUnsupported) {
+        postFetchUnsupportedUrls.add(trimmedUrl);
+      } else {
+        throw new Error(data?.error || 'Unexpected response from Apps Script');
+      }
     } catch (err) {
       if (signal.aborted) throw err;
       const msg = err instanceof Error ? err.message : String(err);
       if (/unauthorized/i.test(msg)) throw err;
-      // Network / unsupported POST action -> try legacy GET below
+      // Avoid leaking apiSecret in GET query strings on transient network/5xx errors
+      if (token && !postFetchUnsupportedUrls.has(trimmedUrl)) throw err;
+      // Legacy deployment without POST action:'fetch' -> fall back to GET below
     }
   }
 

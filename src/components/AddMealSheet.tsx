@@ -838,7 +838,8 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
               </button>
             </div>
 
-            {/* Mode Switcher */}
+            {/* Mode Switcher (hidden while editing an existing meal to avoid accidental duplicates) */}
+            {!editingEntry && (
             <div className="mt-3 grid grid-cols-6 gap-1">
               {modeTabs.map((t) => {
                 const active = mode === t.id;
@@ -875,6 +876,7 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                 );
               })}
             </div>
+            )}
           </div>
 
           {/* Scrollable Content */}
@@ -1875,7 +1877,15 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
           fallbackMode="modal"
           onDismissModal={() => setShowScanner(false)}
         >
-          <Suspense fallback={null}>
+          <Suspense
+            fallback={
+              <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs">
+                <div className="rounded-2xl border border-zinc-800 bg-zinc-900 px-5 py-4 text-xs font-bold text-zinc-200 shadow-xl">
+                  Loading barcode scanner…
+                </div>
+              </div>
+            }
+          >
             <LazyBarcodeScannerModal
               open={showScanner}
               geminiApiKey={geminiApiKey}

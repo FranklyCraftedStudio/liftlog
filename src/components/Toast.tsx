@@ -29,7 +29,7 @@ export const Toast: React.FC<ToastProps> = ({ toast }) => {
     <div
       role="status"
       aria-live="polite"
-      className={`animate-toast-in pointer-events-none fixed left-1/2 top-[calc(env(safe-area-inset-top,0px)+68px)] z-50 flex max-w-[calc(100vw-24px)] items-center gap-2 rounded-full border px-4 py-2.5 text-sm font-semibold shadow-xl shadow-black/60 backdrop-blur-md ${styles[toast.variant]}`}
+      className={`animate-toast-in pointer-events-none fixed left-1/2 top-[calc(env(safe-area-inset-top,0px)+68px)] z-[60] flex max-w-[calc(100vw-24px)] items-center gap-2 rounded-full border px-4 py-2.5 text-sm font-semibold shadow-xl shadow-black/60 backdrop-blur-md ${styles[toast.variant]}`}
     >
       <Icon className="h-4 w-4 shrink-0" />
       <span className="truncate">{toast.message}</span>
