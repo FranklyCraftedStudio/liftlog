@@ -258,6 +258,7 @@ export interface SavedMeal {
   protein: number;
   carbs: number;
   fat: number;
+  fiber?: number;
   servingLabel: string;
   notes: string;
   ingredients?: SavedMealIngredient[];
@@ -531,12 +532,14 @@ export interface BarcodeProduct {
     protein: number;
     carbs: number;
     fat: number;
+    fiber?: number;
   };
   perServing: {
     calories: number;
     protein: number;
     carbs: number;
     fat: number;
+    fiber?: number;
   } | null;
   dataSource?: 'custom' | 'usda' | 'openfoodfacts' | 'ai_web';
   isCustom?: boolean;
@@ -550,6 +553,7 @@ export interface AiNutritionEstimate {
   protein: number;
   carbs: number;
   fat: number;
+  fiber?: number;
   servingLabel: string;
   confidence: 'high' | 'medium' | 'low';
   notes: string;

@@ -510,6 +510,7 @@ async function lookupUsdaBarcode(
   let prot100 = 0;
   let carbs100 = 0;
   let fat100 = 0;
+  let fiber100 = 0;
   let hasAnyMacro = false;
 
   for (const n of nutrients) {
@@ -539,6 +540,8 @@ async function lookupUsdaBarcode(
     } else if (id === 1004 || num === '204' || nName.startsWith('total lipid')) {
       hasAnyMacro = true;
       fat100 = val;
+    } else if (id === 1079 || num === '291' || nName.startsWith('fiber')) {
+      fiber100 = val;
     }
   }
 
@@ -562,27 +565,31 @@ async function lookupUsdaBarcode(
     servingGrams = parseServingGramsFromLabel(best.householdServingFullText);
   }
 
-  let per100g = {
+  let per100g: BarcodeProduct['per100g'] = {
     calories: Math.round(resolvedKcal100),
     protein: round1(prot100),
     carbs: round1(carbs100),
     fat: round1(fat100),
+    ...(fiber100 > 0 ? { fiber: round1(fiber100) } : {}),
   };
 
   let perServing: BarcodeProduct['perServing'];
   if (servingGrams !== null && servingGrams > 0) {
     const factor = servingGrams / 100;
+    const servFiber = fiber100 > 0 ? snapUsdaServingMacro(fiber100 * factor, fiber100, factor) : 0;
     perServing = {
       calories: snapUsdaServingCalories(resolvedKcal100 * factor, resolvedKcal100, factor),
       protein: snapUsdaServingMacro(prot100 * factor, prot100, factor),
       carbs: snapUsdaServingMacro(carbs100 * factor, carbs100, factor),
       fat: snapUsdaServingMacro(fat100 * factor, fat100, factor),
+      ...(servFiber > 0 ? { fiber: servFiber } : {}),
     };
     per100g = {
       calories: round1((perServing.calories / servingGrams) * 100),
       protein: round1((perServing.protein / servingGrams) * 100),
       carbs: round1((perServing.carbs / servingGrams) * 100),
       fat: round1((perServing.fat / servingGrams) * 100),
+      ...(servFiber > 0 ? { fiber: round1((servFiber / servingGrams) * 100) } : {}),
     };
   } else {
     perServing = { ...per100g };
@@ -667,7 +674,7 @@ function readOffEnergyKcal(
 
 function readOffMacroGrams(
   nutr: Record<string, unknown>,
-  baseName: 'proteins' | 'carbohydrates' | 'fat',
+  baseName: 'proteins' | 'carbohydrates' | 'fat' | 'fiber',
   suffix: '_serving' | '_100g',
   allowBareFallback: boolean
 ): { has: boolean; grams: number } {
@@ -765,6 +772,7 @@ async function lookupOpenFoodFactsBarcode(
     const p100 = readOffMacroGrams(nutr, 'proteins', '_100g', !dataPerServing);
     const c100 = readOffMacroGrams(nutr, 'carbohydrates', '_100g', !dataPerServing);
     const f100 = readOffMacroGrams(nutr, 'fat', '_100g', !dataPerServing);
+    const fib100 = readOffMacroGrams(nutr, 'fiber', '_100g', !dataPerServing);
     const abv = toNum(nutr['alcohol_100g'] ?? nutr['alcohol_value'] ?? nutr['alcohol']);
     const alcoholKcalPer100Ml = abv > 0 && abv <= 80 ? abv * 0.789 * 7 : 0;
 
@@ -775,6 +783,7 @@ async function lookupOpenFoodFactsBarcode(
     const pServ = readOffMacroGrams(nutr, 'proteins', '_serving', allowServBare);
     const cServ = readOffMacroGrams(nutr, 'carbohydrates', '_serving', allowServBare);
     const fServ = readOffMacroGrams(nutr, 'fat', '_serving', allowServBare);
+    const fibServ = readOffMacroGrams(nutr, 'fiber', '_serving', allowServBare);
 
     const hasAnyServ = eServ.has || pServ.has || cServ.has || fServ.has;
     const hasAnyNutrientField = hasAny100 || hasAnyServ;
@@ -786,6 +795,7 @@ async function lookupOpenFoodFactsBarcode(
       const servProt = pServ.has ? round1(pServ.grams) : factor !== null ? round1(p100.grams * factor) : 0;
       const servCarbs = cServ.has ? round1(cServ.grams) : factor !== null ? round1(c100.grams * factor) : 0;
       const servFat = fServ.has ? round1(fServ.grams) : factor !== null ? round1(f100.grams * factor) : 0;
+      const servFiber = fibServ.has ? round1(fibServ.grams) : factor !== null ? round1(fib100.grams * factor) : 0;
       let servCal = eServ.has
         ? Math.round(eServ.kcal)
         : factor !== null && e100.has
@@ -805,12 +815,18 @@ async function lookupOpenFoodFactsBarcode(
         protein: servProt,
         carbs: servCarbs,
         fat: servFat,
+        ...(servFiber > 0 ? { fiber: servFiber } : {}),
       };
     }
 
     const per100Prot = p100.has ? round1(p100.grams) : perServing && factor ? round1(perServing.protein / factor) : 0;
     const per100Carbs = c100.has ? round1(c100.grams) : perServing && factor ? round1(perServing.carbs / factor) : 0;
     const per100Fat = f100.has ? round1(f100.grams) : perServing && factor ? round1(perServing.fat / factor) : 0;
+    const per100Fiber = fib100.has
+      ? round1(fib100.grams)
+      : perServing?.fiber && factor
+        ? round1(perServing.fiber / factor)
+        : 0;
     const per100Cal = e100.has
       ? round1(e100.kcal)
       : perServing && factor
@@ -819,19 +835,22 @@ async function lookupOpenFoodFactsBarcode(
           ? round1(per100Prot * 4 + per100Carbs * 4 + per100Fat * 9)
           : 0;
 
-    let per100g = {
+    let per100g: BarcodeProduct['per100g'] = {
       calories: per100Cal,
       protein: per100Prot,
       carbs: per100Carbs,
       fat: per100Fat,
+      ...(per100Fiber > 0 ? { fiber: per100Fiber } : {}),
     };
 
     if (perServing && servingGrams && servingGrams > 0) {
+      const servFib = perServing.fiber ?? 0;
       per100g = {
         calories: round1((perServing.calories / servingGrams) * 100),
         protein: round1((perServing.protein / servingGrams) * 100),
         carbs: round1((perServing.carbs / servingGrams) * 100),
         fat: round1((perServing.fat / servingGrams) * 100),
+        ...(servFib > 0 ? { fiber: round1((servFib / servingGrams) * 100) } : {}),
       };
     } else if (!perServing) {
       perServing = {
@@ -839,6 +858,7 @@ async function lookupOpenFoodFactsBarcode(
         protein: round1(per100g.protein),
         carbs: round1(per100g.carbs),
         fat: round1(per100g.fat),
+        ...(per100g.fiber ? { fiber: round1(per100g.fiber) } : {}),
       };
       servingGrams = 100;
     }
@@ -943,7 +963,7 @@ Rules:
 - For beer, hard seltzer, wine, cider, or spirits (which often omit FDA Nutrition Facts panels), look up official brewer/manufacturer specs per 1 single can/bottle/glass (e.g. 12 fl oz / 355mL can or 16 fl oz / 473mL tallboy); if only ABV% and style are published, calculate accurate brewer calories, carbs, and protein for that exact beverage style, ABV, and container size.
 - Include the gram or mL weight in servingSizeLabel when available (e.g. "1 can (355mL)" or "1 bar (60g)") and numeric servingGrams (e.g. 355 or 60, or null if unknown).
 - Respond with ONLY a single raw JSON object (no markdown, no explanation):
-{"found":true,"name":"Product Name","brand":"Brand Name","servingSizeLabel":"1 can (355mL)","servingGrams":355,"calories":143,"protein":1.1,"carbs":13.6,"fat":0}`;
+{"found":true,"name":"Product Name","brand":"Brand Name","servingSizeLabel":"1 can (355mL)","servingGrams":355,"calories":143,"protein":1.1,"carbs":13.6,"fat":0,"fiber":0}`;
 
   for (let i = 0; i < GEMINI_SEARCH_MODELS.length; i++) {
     const modelName = GEMINI_SEARCH_MODELS[i];
@@ -1010,11 +1030,13 @@ Rules:
           ? `${rawServingLabel} (${servingGrams}g)`
           : rawServingLabel;
 
+      const servFiber = round1(toNum(parsed.fiber));
       const perServing = {
         calories: Math.max(0, Math.round(toNum(parsed.calories))),
         protein: round1(toNum(parsed.protein)),
         carbs: round1(toNum(parsed.carbs)),
         fat: round1(toNum(parsed.fat)),
+        ...(servFiber > 0 ? { fiber: servFiber } : {}),
       };
 
       const per100g =
@@ -1024,6 +1046,7 @@ Rules:
               protein: round1((perServing.protein / servingGrams) * 100),
               carbs: round1((perServing.carbs / servingGrams) * 100),
               fat: round1((perServing.fat / servingGrams) * 100),
+              ...(servFiber > 0 ? { fiber: round1((servFiber / servingGrams) * 100) } : {}),
             }
           : { ...perServing };
 
@@ -1160,15 +1183,18 @@ export function buildCustomBarcodeProduct(params: {
   protein: number;
   carbs: number;
   fat: number;
+  fiber?: number;
 }): BarcodeProduct {
   const cleanServing = params.servingLabel.trim() || '1 serving';
   const servingGrams = parseServingGramsFromLabel(cleanServing);
+  const cleanFiber = round1(Math.max(0, params.fiber ?? 0));
 
   const perServing = {
     calories: Math.max(0, Math.round(params.calories)),
     protein: round1(Math.max(0, params.protein)),
     carbs: round1(Math.max(0, params.carbs)),
     fat: round1(Math.max(0, params.fat)),
+    ...(cleanFiber > 0 ? { fiber: cleanFiber } : {}),
   };
 
   const per100g =
@@ -1178,6 +1204,7 @@ export function buildCustomBarcodeProduct(params: {
           protein: round1((perServing.protein / servingGrams) * 100),
           carbs: round1((perServing.carbs / servingGrams) * 100),
           fat: round1((perServing.fat / servingGrams) * 100),
+          ...(cleanFiber > 0 ? { fiber: round1((cleanFiber / servingGrams) * 100) } : {}),
         }
       : { ...perServing };
 
@@ -1268,6 +1295,10 @@ const NUTRITION_SCHEMA = {
       type: 'NUMBER',
       description: 'Total estimated fat in grams',
     },
+    fiber: {
+      type: 'NUMBER',
+      description: 'Total estimated dietary fiber in grams',
+    },
     servingLabel: {
       type: 'STRING',
       description: 'Estimated portion size, e.g. "1 plate (~450g)" or "2 eggs + 2 toast"',
@@ -1281,7 +1312,7 @@ const NUTRITION_SCHEMA = {
       description: 'Brief breakdown of items and assumptions (1 short sentence)',
     },
   },
-  required: ['name', 'calories', 'protein', 'carbs', 'fat', 'servingLabel', 'confidence', 'notes'],
+  required: ['name', 'calories', 'protein', 'carbs', 'fat', 'fiber', 'servingLabel', 'confidence', 'notes'],
 };
 
 async function callGeminiNutrition(
@@ -1358,12 +1389,14 @@ async function callGeminiNutrition(
       }
 
       const parsed = JSON.parse(rawText) as Partial<AiNutritionEstimate>;
+      const estFiber = round1(toNum(parsed.fiber));
       return {
         name: String(parsed.name || 'Estimated Meal').trim(),
         calories: Math.round(toNum(parsed.calories)),
         protein: round1(toNum(parsed.protein)),
         carbs: round1(toNum(parsed.carbs)),
         fat: round1(toNum(parsed.fat)),
+        ...(estFiber > 0 ? { fiber: estFiber } : {}),
         servingLabel: String(parsed.servingLabel || '1 serving').trim(),
         confidence:
           parsed.confidence === 'high' || parsed.confidence === 'low'
@@ -1516,6 +1549,7 @@ export interface ExtractedNutritionLabel {
   protein: number;
   carbs: number;
   fat: number;
+  fiber?: number;
 }
 
 export async function extractNutritionLabelFromPhoto(
@@ -1576,6 +1610,7 @@ export async function extractNutritionLabelFromPhoto(
                 protein: { type: 'NUMBER' },
                 carbs: { type: 'NUMBER' },
                 fat: { type: 'NUMBER' },
+                fiber: { type: 'NUMBER' },
               },
               required: [
                 'name',
@@ -1613,6 +1648,7 @@ export async function extractNutritionLabelFromPhoto(
       const servingGrams =
         gramsNum > 0 ? round1(gramsNum) : gramsFromText !== null ? gramsFromText : null;
 
+      const labelFiber = round1(toNum(parsed.fiber));
       return {
         name: String(parsed.name || nameHint || '').trim(),
         servingSizeLabel: rawLabel,
@@ -1621,6 +1657,7 @@ export async function extractNutritionLabelFromPhoto(
         protein: round1(toNum(parsed.protein)),
         carbs: round1(toNum(parsed.carbs)),
         fat: round1(toNum(parsed.fat)),
+        ...(labelFiber > 0 ? { fiber: labelFiber } : {}),
       };
     } catch (err) {
       lastErr = err instanceof Error ? err : new Error('Could not read Nutrition Facts label.');
@@ -1637,12 +1674,14 @@ function readUsdaFoodNutrientsMap(nutrients: UsdaSearchFoodNutrient[] | undefine
   protein: number;
   carbs: number;
   fat: number;
+  fiber: number;
 } {
   let kcal = 0;
   let protein = 0;
   let carbs = 0;
   let fat = 0;
-  if (!Array.isArray(nutrients)) return { kcal, protein, carbs, fat };
+  let fiber = 0;
+  if (!Array.isArray(nutrients)) return { kcal, protein, carbs, fat, fiber };
 
   for (const n of nutrients) {
     if (!hasFiniteNonNeg(n.value)) continue;
@@ -1661,10 +1700,12 @@ function readUsdaFoodNutrientsMap(nutrients: UsdaSearchFoodNutrient[] | undefine
       carbs = val;
     } else if (id === 1004 || num === '204') {
       fat = val;
+    } else if (id === 1079 || num === '291') {
+      fiber = val;
     }
   }
 
-  return { kcal, protein, carbs, fat };
+  return { kcal, protein, carbs, fat, fiber };
 }
 
 /**
@@ -1717,12 +1758,16 @@ export async function searchFoodDatabase(query: string): Promise<BarcodeProduct[
             protein: round1(nutr.protein),
             carbs: round1(nutr.carbs),
             fat: round1(nutr.fat),
+            ...(nutr.fiber > 0 ? { fiber: round1(nutr.fiber) } : {}),
           };
+          const servFiber =
+            nutr.fiber > 0 ? snapUsdaServingMacro(nutr.fiber * factor, nutr.fiber, factor) : 0;
           const perServing = {
             calories: snapUsdaServingCalories(nutr.kcal * factor, nutr.kcal, factor),
             protein: snapUsdaServingMacro(nutr.protein * factor, nutr.protein, factor),
             carbs: snapUsdaServingMacro(nutr.carbs * factor, nutr.carbs, factor),
             fat: snapUsdaServingMacro(nutr.fat * factor, nutr.fat, factor),
+            ...(servFiber > 0 ? { fiber: servFiber } : {}),
           };
 
           const servingSizeLabel = formatUsdaServingLabel(
@@ -1782,6 +1827,7 @@ export async function searchFoodDatabase(query: string): Promise<BarcodeProduct[
               p.nutriments['carbohydrates_100g'] ?? p.nutriments['carbohydrates']
             );
             const fat100 = toNum(p.nutriments['fat_100g'] ?? p.nutriments['fat']);
+            const fiber100 = toNum(p.nutriments['fiber_100g'] ?? p.nutriments['fiber']);
             if (kcal100 === 0 && pro100 === 0 && carb100 === 0 && fat100 === 0) continue;
 
             const parsedServ = toNum(p.serving_quantity);
@@ -1800,12 +1846,14 @@ export async function searchFoodDatabase(query: string): Promise<BarcodeProduct[
                 protein: round1(pro100),
                 carbs: round1(carb100),
                 fat: round1(fat100),
+                ...(fiber100 > 0 ? { fiber: round1(fiber100) } : {}),
               },
               perServing: {
                 calories: Math.round(kcal100 * factor),
                 protein: round1(pro100 * factor),
                 carbs: round1(carb100 * factor),
                 fat: round1(fat100 * factor),
+                ...(fiber100 > 0 ? { fiber: round1(fiber100 * factor) } : {}),
               },
               dataSource: 'openfoodfacts',
               missingNutrition: false,

@@ -34,6 +34,7 @@ export interface ScannedMealItem {
   protein: number;
   carbs: number;
   fat: number;
+  fiber?: number;
   servingLabel: string;
   approxGrams: number;
 }
@@ -55,6 +56,7 @@ interface BarcodePortionModalProps {
     protein: number;
     carbs: number;
     fat: number;
+    fiber?: number;
     servingLabel: string;
   }) => void;
   onSaveCustomBarcode: (product: BarcodeProduct, showToast?: boolean) => void;
@@ -71,6 +73,7 @@ export function computePortionMetrics(
   protein: number;
   carbs: number;
   fat: number;
+  fiber: number;
   servingLabel: string;
   approxGrams: number;
   approxServings: number;
@@ -85,6 +88,7 @@ export function computePortionMetrics(
       protein: round1(base.protein * servings),
       carbs: round1(base.carbs * servings),
       fat: round1(base.fat * servings),
+      fiber: round1((base.fiber ?? 0) * servings),
       servingLabel:
         servings === 1 ? prod.servingSizeLabel : `${servings} × ${prod.servingSizeLabel}`,
       approxGrams,
@@ -100,6 +104,7 @@ export function computePortionMetrics(
       protein: round1(prod.perServing.protein * ratio),
       carbs: round1(prod.perServing.carbs * ratio),
       fat: round1(prod.perServing.fat * ratio),
+      fiber: round1((prod.perServing.fiber ?? 0) * ratio),
       servingLabel: `${grams} g`,
       approxGrams: grams,
       approxServings,
@@ -112,6 +117,7 @@ export function computePortionMetrics(
     protein: round1(prod.per100g.protein * factor),
     carbs: round1(prod.per100g.carbs * factor),
     fat: round1(prod.per100g.fat * factor),
+    fiber: round1((prod.per100g.fiber ?? 0) * factor),
     servingLabel: `${grams} g`,
     approxGrams: grams,
     approxServings,
@@ -382,6 +388,7 @@ export const BarcodePortionModal: React.FC<BarcodePortionModalProps> = ({
       protein: metrics.protein,
       carbs: metrics.carbs,
       fat: metrics.fat,
+      ...(metrics.fiber > 0 ? { fiber: metrics.fiber } : {}),
       servingLabel: metrics.servingLabel,
       approxGrams: metrics.approxGrams,
     });
@@ -416,6 +423,7 @@ export const BarcodePortionModal: React.FC<BarcodePortionModalProps> = ({
                     protein: metrics.protein,
                     carbs: metrics.carbs,
                     fat: metrics.fat,
+                    ...(metrics.fiber > 0 ? { fiber: metrics.fiber } : {}),
                     servingLabel: metrics.servingLabel,
                   });
                 }}

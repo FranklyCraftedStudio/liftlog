@@ -2603,6 +2603,9 @@ export function App() {
         protein: Math.round(saved.protein * safeMult * 10) / 10,
         carbs: Math.round(saved.carbs * safeMult * 10) / 10,
         fat: Math.round(saved.fat * safeMult * 10) / 10,
+        ...(saved.fiber && saved.fiber > 0
+          ? { fiber: Math.round(saved.fiber * safeMult * 10) / 10 }
+          : {}),
         servingLabel:
           safeMult !== 1 ? `${safeMult} × ${saved.servingLabel}` : saved.servingLabel,
         source: 'saved',

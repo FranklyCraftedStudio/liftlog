@@ -363,12 +363,14 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
     const totalPro = round1(scannedList.reduce((sum, item) => sum + item.protein, 0));
     const totalCarbs = round1(scannedList.reduce((sum, item) => sum + item.carbs, 0));
     const totalFat = round1(scannedList.reduce((sum, item) => sum + item.fat, 0));
+    const totalFiber = round1(scannedList.reduce((sum, item) => sum + (item.fiber ?? 0), 0));
     const totalApproxGrams = round1(scannedList.reduce((sum, item) => sum + item.approxGrams, 0));
 
     setCalories(totalCal);
     setProtein(totalPro);
     setCarbs(totalCarbs);
     setFat(totalFat);
+    setFiber(totalFiber);
     setSource('barcode');
     setConfidence('high');
 
@@ -426,6 +428,7 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
         setProtein(est.protein);
         setCarbs(est.carbs);
         setFat(est.fat);
+        setFiber(est.fiber ?? 0);
         setServingLabel(est.servingLabel);
         setNotes(est.notes);
         setConfidence(est.confidence);
@@ -688,6 +691,7 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
     const cleanPro = Math.max(0, round1(protein));
     const cleanCarbs = Math.max(0, round1(carbs));
     const cleanFat = Math.max(0, round1(fat));
+    const cleanFiber = Math.max(0, round1(fiber));
     const cleanServing = servingLabel.trim() || '1 serving';
     const cleanNotes = notes.trim();
 
@@ -698,6 +702,7 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
       protein: cleanPro,
       carbs: cleanCarbs,
       fat: cleanFat,
+      ...(cleanFiber > 0 ? { fiber: cleanFiber } : {}),
       servingLabel: cleanServing,
       notes: cleanNotes,
       ingredients: buildIngredientsSnapshot(),
@@ -722,6 +727,7 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
     const cleanServing = servingLabel.trim() || '1 serving';
     const cleanNotes = notes.trim();
 
+    const cleanFiber = Math.max(0, round1(fiber));
     if (saveToMemory && name.trim()) {
       onSaveMeal({
         name: cleanName,
@@ -730,13 +736,13 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
         protein: cleanPro,
         carbs: cleanCarbs,
         fat: cleanFat,
+        ...(cleanFiber > 0 ? { fiber: cleanFiber } : {}),
         servingLabel: cleanServing,
         notes: cleanNotes,
         ingredients: buildIngredientsSnapshot(),
       });
     }
 
-    const cleanFiber = Math.max(0, round1(fiber));
     const cleanSodium = Math.max(0, Math.round(sodium));
     const payload: NutritionLogPayload = {
       type: 'nutrition',
@@ -1931,6 +1937,7 @@ export const AddMealSheet: React.FC<AddMealSheetProps> = ({
                 protein: snap.protein,
                 carbs: snap.carbs,
                 fat: snap.fat,
+                ...(snap.fiber && snap.fiber > 0 ? { fiber: snap.fiber } : {}),
                 servingLabel: snap.servingLabel,
                 notes: `Barcode ${portionPrompt.barcode}`,
               });
