@@ -163,7 +163,11 @@ import {
   saveWorkoutTemplates,
   loadWaterByDate,
 } from './utils/storage';
-import { parseWeeklyRetaDoseImports } from './utils/medicationImport';
+import {
+  parseWeeklyRetaDoseImports,
+  purgeCorruptedLegacyMedicationEntries,
+  sanitizeRemoteMedicationRows,
+} from './utils/medicationImport';
 import { computeStreak } from './utils/streak';
 
 function makeLocalId(): string {
@@ -268,7 +272,7 @@ export function App() {
     loadActivityBurnLog()
   );
   const [medicationLog, setMedicationLog] = useState<MedicationLogEntry[]>(() =>
-    loadMedicationLog()
+    purgeCorruptedLegacyMedicationEntries(loadMedicationLog(), getTodayISO())
   );
   const [waterByDate, setWaterByDate] = useState<Record<string, number>>(() => loadWaterByDate());
   const [sharedMealText, setSharedMealText] = useState<string>('');
@@ -1176,20 +1180,24 @@ export function App() {
 
         // Reconcile GLP-1 / medication dose history from Google Sheets.
         // Newer Code.gs deployments return `medications` (including legacy sheet doses);
-        // older deployments lack it, so fall back to parsing the Dashboard weekly Reta summaries.
+        // older deployments lack it (or may return a misread "Dose #" counter table), so
+        // sanitize legacy rows and fall back to Dashboard weekly Reta summaries when needed.
         {
-          const legacyFallback = !Array.isArray(data.medications)
-            ? parseWeeklyRetaDoseImports(
-                data.stats?.weeks ?? [],
-                toLocalISO(new Date()),
-                settings.medicationName || 'Retatrutide'
-              )
-            : [];
-          const remoteMedRows = [
-            ...(Array.isArray(data.medications) ? data.medications : []),
-            ...legacyFallback,
-          ];
-          if (targetUrl.trim() && remoteMedRows.length > 0) {
+          const syncTodayIso = toLocalISO(new Date());
+          const hasRemoteMeds = Array.isArray(data.medications);
+          const sanitized = hasRemoteMeds
+            ? sanitizeRemoteMedicationRows(data.medications!, syncTodayIso)
+            : { rows: [], droppedCorruptedTable: false };
+          const legacyFallback =
+            !hasRemoteMeds || sanitized.droppedCorruptedTable
+              ? parseWeeklyRetaDoseImports(
+                  data.stats?.weeks ?? [],
+                  syncTodayIso,
+                  settings.medicationName || 'Retatrutide'
+                )
+              : [];
+          const remoteMedRows = [...sanitized.rows, ...legacyFallback];
+          if (targetUrl.trim() && (remoteMedRows.length > 0 || sanitized.droppedCorruptedTable)) {
             const dismissedImports = new Set(loadDeletedMedicationImports());
             const isoDiffDays = (a: string, b: string) =>
               Math.round(
@@ -1222,8 +1230,8 @@ export function App() {
               },
             });
             setMedicationLog((prev) => {
-              let working = prev;
-              let changed = false;
+              let working = purgeCorruptedLegacyMedicationEntries(prev, syncTodayIso);
+              let changed = working.length !== prev.length;
               const isSummaryId = (id?: string) => Boolean(id && id.startsWith('sheet-legacy-summary-'));
               for (const rm of remoteMedRows) {
                 if (dismissedImports.has(rm.entryId)) continue;

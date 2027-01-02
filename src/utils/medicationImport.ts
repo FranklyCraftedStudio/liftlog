@@ -1,4 +1,7 @@
-import type { MedicationHistoryRow, WeeklySummaryRow } from '../types.ts';
+import type { MedicationHistoryRow, MedicationLogEntry, WeeklySummaryRow } from '../types.ts';
+
+/** Upper bound for auto-imported legacy GLP-1/Retatrutide doses (mg). */
+const MAX_LEGACY_IMPORT_DOSE_MG = 25;
 
 const MONTHS: Record<string, number> = {
   jan: 0,
@@ -148,6 +151,8 @@ export function parseWeeklyRetaDoseImports(
     const weekStart = resolveWeekLabelStart(week.week, referenceIso);
     if (!weekStart) continue;
     const date = extractTakenDateFromNote(week.retaDose, weekStart) ?? weekStart;
+    if (date > referenceIso) continue;
+    if (doseMg > MAX_LEGACY_IMPORT_DOSE_MG) continue;
     const entryId = `sheet-legacy-summary-${date}-${doseMg}`;
     if (seen.has(entryId)) continue;
     seen.add(entryId);
@@ -164,4 +169,96 @@ export function parseWeeklyRetaDoseImports(
     });
   }
   return rows;
+}
+
+/** True for rows auto-scanned from a generic sheet table (not Dashboard weekly summaries or user-logged rows). */
+export function isLegacyTableImportId(id?: string): boolean {
+  return Boolean(id && id.startsWith('sheet-legacy-') && !id.startsWith('sheet-legacy-summary-'));
+}
+
+export function isAnyLegacyImportId(id?: string): boolean {
+  return Boolean(id && id.startsWith('sheet-legacy-'));
+}
+
+/**
+ * Detects when an older Apps Script deployment scanned a "Dose #" counter column
+ * (e.g. 1, 2, 3... 48, 49, 50) and/or future planned rows instead of actual mg doses.
+ */
+export function isCorruptedLegacyTableImport(
+  rows: Array<{ entryId?: string; date: string; doseMg: number }>,
+  todayIso: string
+): boolean {
+  const tableRows = rows.filter((r) => isLegacyTableImportId(r.entryId));
+  if (tableRows.length === 0) return false;
+
+  // Impossible GLP-1 dose from a counter column (e.g. Dose #48 -> 48 mg)
+  if (tableRows.some((r) => r.doseMg > MAX_LEGACY_IMPORT_DOSE_MG)) return true;
+
+  // Multiple future-dated rows mean a planned schedule table was imported as taken doses
+  const futureCount = tableRows.filter((r) => r.date > todayIso).length;
+  if (futureCount >= 2) return true;
+
+  // 4+ rows with strictly consecutive +1 integer values (1, 2, 3, 4...) -> Dose # counter column
+  if (tableRows.length >= 4) {
+    const sortedAsc = [...tableRows].sort((a, b) => a.date.localeCompare(b.date));
+    let consecutivePlusOne = 0;
+    for (let i = 1; i < sortedAsc.length; i++) {
+      const prev = sortedAsc[i - 1].doseMg;
+      const cur = sortedAsc[i].doseMg;
+      if (Number.isInteger(prev) && Number.isInteger(cur) && cur - prev === 1) {
+        consecutivePlusOne++;
+        if (consecutivePlusOne >= 3) return true;
+      } else {
+        consecutivePlusOne = 0;
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Filters remote `medications` rows from Apps Script, dropping future/impossible legacy
+ * imports and discarding an entire `sheet-legacy-*` table batch if it came from a
+ * misread `Dose #` counter column.
+ */
+export function sanitizeRemoteMedicationRows(
+  rows: MedicationHistoryRow[],
+  todayIso: string
+): { rows: MedicationHistoryRow[]; droppedCorruptedTable: boolean } {
+  const droppedCorruptedTable = isCorruptedLegacyTableImport(rows, todayIso);
+  const filtered = rows.filter((r) => {
+    if (droppedCorruptedTable && isLegacyTableImportId(r.entryId)) return false;
+    if (isAnyLegacyImportId(r.entryId)) {
+      if (r.date > todayIso) return false;
+      if (r.doseMg <= 0 || r.doseMg > MAX_LEGACY_IMPORT_DOSE_MG) return false;
+    }
+    return true;
+  });
+  return { rows: filtered, droppedCorruptedTable };
+}
+
+/**
+ * Cleans already-cached `MedicationLogEntry[]` in localStorage so corrupted `sheet-legacy-*`
+ * rows (e.g. Dose #1..50 or future dates) are purged immediately without touching user-logged entries.
+ */
+export function purgeCorruptedLegacyMedicationEntries(
+  entries: MedicationLogEntry[],
+  todayIso: string
+): MedicationLogEntry[] {
+  const probe = entries.map((e) => ({
+    entryId: e.payload.entryId || e.localId,
+    date: e.payload.date,
+    doseMg: e.payload.doseMg,
+  }));
+  const corrupted = isCorruptedLegacyTableImport(probe, todayIso);
+  return entries.filter((e) => {
+    const id = e.payload.entryId || e.localId;
+    if (corrupted && isLegacyTableImportId(id)) return false;
+    if (isAnyLegacyImportId(id)) {
+      if (e.payload.date > todayIso) return false;
+      if (e.payload.doseMg <= 0 || e.payload.doseMg > MAX_LEGACY_IMPORT_DOSE_MG) return false;
+    }
+    return true;
+  });
 }

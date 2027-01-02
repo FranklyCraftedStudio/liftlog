@@ -2220,7 +2220,17 @@ function parseFlexibleMedDate_(raw, tz, refIso) {
 }
 
 function findMedDoseHeader_(row) {
-  const cols = { date: -1, dose: -1, med: -1, site: -1, side: -1, noise: -1, notes: -1 };
+  const cols = {
+    date: -1,
+    dose: -1,
+    med: -1,
+    site: -1,
+    side: -1,
+    noise: -1,
+    notes: -1,
+    status: -1,
+  };
+  let doseHasMg = false;
   for (let c = 0; c < row.length; c++) {
     const txt = String(row[c] || '').trim();
     if (!txt) continue;
@@ -2228,12 +2238,15 @@ function findMedDoseHeader_(row) {
     if (cols.date === -1 && /^(date|day|injection date|shot date|week of)\b/.test(low)) {
       cols.date = c;
     } else if (
-      cols.dose === -1 &&
       low.indexOf('dose') !== -1 &&
-      !/current|active|next|target|level/.test(low) &&
+      !/#|no\.?$|num|number|count|index|\bid\b|current|active|next|target|level/.test(low) &&
       txt.length <= 28
     ) {
-      cols.dose = c;
+      const hasMg = /\bmg\b/.test(low);
+      if (cols.dose === -1 || (hasMg && !doseHasMg)) {
+        cols.dose = c;
+        doseHasMg = hasMg;
+      }
     } else if (
       cols.med === -1 &&
       /(medication|\bmed\b|reta|tirzepatide|semaglutide|compound)/.test(low) &&
@@ -2246,6 +2259,8 @@ function findMedDoseHeader_(row) {
       cols.side = c;
     } else if (cols.noise === -1 && /(food noise|noise|craving)/.test(low) && txt.length <= 28) {
       cols.noise = c;
+    } else if (cols.status === -1 && /(status|taken|completed|state)/.test(low) && txt.length <= 28) {
+      cols.status = c;
     } else if (cols.notes === -1 && /^(notes?|comments?)$/.test(low)) {
       cols.notes = c;
     }
@@ -2317,9 +2332,15 @@ function readLegacyMedicationRows_(ss, tz, appRows) {
           continue;
         }
         emptyStreak = 0;
+        if (cols.status >= 0) {
+          const st = String(row[cols.status] || '').trim().toLowerCase();
+          if (/^(pending|planned|scheduled|upcoming|skipped|cancelled|canceled|no|false|tbd)$/.test(st)) {
+            continue;
+          }
+        }
         const dateIso = parseFlexibleMedDate_(row[cols.date], tz, refIso);
         const doseMg = parseDoseNumber_(row[cols.dose]);
-        if (!dateIso || doseMg === null) continue;
+        if (!dateIso || dateIso > refIso || doseMg === null || doseMg > 25) continue;
         let med = cols.med >= 0 ? String(row[cols.med] || '').trim() : '';
         if (!med) med = fallbackMed;
         const site = cols.site >= 0 ? String(row[cols.site] || '').trim() : '';
@@ -2356,6 +2377,7 @@ function readLegacyMedicationRows_(ss, tz, appRows) {
       const weekStartIso = resolveWeekStartFromLabel_(label, refIso);
       if (!weekStartIso) continue;
       const dateIso = extractTakenDateFromNote_(retaDose, weekStartIso) || weekStartIso;
+      if (dateIso > refIso || doseMg > 25) continue;
 
       // Skip if this week/dose is already covered by a scanned table, the app log, or a prior summary.
       let covered = false;

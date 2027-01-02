@@ -46,9 +46,12 @@ import {
   summarizeMedication,
 } from '../src/utils/medication.ts';
 import {
+  isCorruptedLegacyTableImport,
   parseDoseMgFromText,
   parseWeeklyRetaDoseImports,
+  purgeCorruptedLegacyMedicationEntries,
   resolveWeekLabelStart,
+  sanitizeRemoteMedicationRows,
 } from '../src/utils/medicationImport.ts';
 import {
   mergeOrder,
@@ -717,6 +720,94 @@ describe('Sprint 1 & 2: Adaptive TDEE edge cases, check-in, double progression &
     assert.equal(imported[4].entryId, 'sheet-legacy-summary-2026-12-28-3.5');
     assert.equal(imported[0].medication, 'Retatrutide');
     assert.match(imported[0].notes, /Wk of Nov 29/);
+  });
+
+  it('purges corrupted Dose-# / future-dated legacy imports and ignores future doses in summaries', () => {
+    const today = '2027-01-01';
+    const corruptedRemote = [
+      {
+        entryId: 'sheet-legacy-2026-12-28-7',
+        date: '2026-12-28',
+        time: '',
+        medication: 'Retatrutide',
+        doseMg: 7,
+        site: '',
+        sideEffects: '',
+        foodNoise: 0,
+        notes: '',
+      },
+      {
+        entryId: 'sheet-legacy-2027-10-25-49',
+        date: '2027-10-25',
+        time: '',
+        medication: 'Retatrutide',
+        doseMg: 49,
+        site: '',
+        sideEffects: '',
+        foodNoise: 0,
+        notes: '',
+      },
+      {
+        entryId: 'sheet-legacy-2027-11-01-50',
+        date: '2027-11-01',
+        time: '',
+        medication: 'Retatrutide',
+        doseMg: 50,
+        site: '',
+        sideEffects: '',
+        foodNoise: 0,
+        notes: '',
+      },
+      {
+        entryId: 'sheet-legacy-summary-2026-12-28-3.5',
+        date: '2026-12-28',
+        time: '12:00',
+        medication: 'Retatrutide',
+        doseMg: 3.5,
+        site: '',
+        sideEffects: '',
+        foodNoise: 0,
+        notes: 'Imported from sheet',
+      },
+    ];
+
+    assert.equal(isCorruptedLegacyTableImport(corruptedRemote, today), true);
+    const sanitized = sanitizeRemoteMedicationRows(corruptedRemote, today);
+    assert.equal(sanitized.droppedCorruptedTable, true);
+    assert.deepEqual(
+      sanitized.rows.map((r) => r.entryId),
+      ['sheet-legacy-summary-2026-12-28-3.5']
+    );
+
+    const cachedEntries = corruptedRemote.map((r) => ({
+      localId: r.entryId,
+      loggedAt: `${r.date}T12:00:00.000Z`,
+      status: 'synced' as const,
+      payload: {
+        type: 'medication' as const,
+        entryId: r.entryId,
+        date: r.date,
+        time: r.time,
+        medication: r.medication,
+        doseMg: r.doseMg,
+        site: r.site,
+        sideEffects: [],
+        foodNoise: 0,
+        notes: r.notes,
+      },
+    }));
+
+    const cleaned = purgeCorruptedLegacyMedicationEntries(cachedEntries, today);
+    assert.deepEqual(
+      cleaned.map((e) => e.localId),
+      ['sheet-legacy-summary-2026-12-28-3.5']
+    );
+
+    // Even if a future entry exists, summarizeMedication & curve must anchor on taken doses <= today.
+    const summary = summarizeMedication(cachedEntries, today, { cadenceDays: 7 });
+    assert.equal(summary.lastDose?.payload.date, '2026-12-28');
+    assert.equal(summary.nextDoseDate, '2027-01-04');
+    assert.equal(summary.daysUntilNextDose, 3);
   });
 
   it('merges and reorders saved card layouts while preserving hidden slots', () => {

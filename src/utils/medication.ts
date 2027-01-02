@@ -124,8 +124,9 @@ export function computeMedicationLevelCurve(
   const projectionDays = options.projectionDays ?? 14;
 
   const sorted = sortMedicationEntries(entries);
-  const lastDose = sorted[0] ?? null;
-  const doseCount = sorted.length;
+  const takenSorted = sorted.filter((e) => e.payload.date <= todayIso);
+  const lastDose = takenSorted[0] ?? null;
+  const doseCount = takenSorted.length;
 
   // Next scheduled dose date from the most recent dose
   let nextDoseDate: string | null = null;
@@ -151,7 +152,7 @@ export function computeMedicationLevelCurve(
   }
 
   const allDoses: MedicationDosePoint[] = [
-    ...sorted.map((e) => ({
+    ...takenSorted.map((e) => ({
       date: e.payload.date,
       time: e.payload.time,
       doseMg: e.payload.doseMg,
@@ -182,11 +183,11 @@ export function computeMedicationLevelCurve(
   const currentLevel = calculateActiveLevelMg(entries, todayIso, halfLife);
   const peakLevelMg = series.reduce((max, pt) => Math.max(max, pt.levelMg), 0);
 
-  // Weeks at the current dose (counting back consecutive doses at the same mg)
+  // Weeks at the current dose (counting back consecutive taken doses at the same mg)
   let weeksAtCurrentDose = 0;
   if (lastDose) {
     let streak = 0;
-    for (const e of sorted) {
+    for (const e of takenSorted) {
       if (Math.abs(e.payload.doseMg - lastDose.payload.doseMg) < 0.01) streak += 1;
       else break;
     }
@@ -195,8 +196,8 @@ export function computeMedicationLevelCurve(
         ? 0
         : Math.abs(
             daysBetween(
-              sorted[streak - 1].payload.date,
-              sorted[0].payload.date
+              takenSorted[streak - 1].payload.date,
+              takenSorted[0].payload.date
             )
           );
     weeksAtCurrentDose = round1(Math.max(streak - 1, spanDays / 7));
@@ -234,6 +235,7 @@ export function summarizeMedication(
   options?: { halfLifeDays?: number; cadenceDays?: number }
 ): MedicationSummary {
   const sorted = sortMedicationEntries(entries);
+  const takenSorted = sorted.filter((e) => e.payload.date <= todayIso);
   const cadence = Math.max(1, options?.cadenceDays ?? DEFAULT_MEDICATION_CADENCE_DAYS);
   const curve = computeMedicationLevelCurve(entries, {
     todayIso,
@@ -243,10 +245,10 @@ export function summarizeMedication(
     projectionDays: 0,
   });
 
-  const noise7 = sorted.filter(
+  const noise7 = takenSorted.filter(
     (e) => e.payload.date <= todayIso && e.payload.date >= shiftIsoDate(todayIso, -6) && e.payload.foodNoise > 0
   );
-  const noisePrior = sorted.filter(
+  const noisePrior = takenSorted.filter(
     (e) =>
       e.payload.date < shiftIsoDate(todayIso, -6) &&
       e.payload.date >= shiftIsoDate(todayIso, -13) &&
@@ -258,7 +260,7 @@ export function summarizeMedication(
       : null;
 
   const counts = new Map<string, number>();
-  for (const e of sorted) {
+  for (const e of takenSorted) {
     if (e.payload.date < shiftIsoDate(todayIso, -13)) continue;
     for (const se of e.payload.sideEffects || []) {
       if (!se || se === 'None') continue;
@@ -271,16 +273,16 @@ export function summarizeMedication(
     .slice(0, 5);
 
   return {
-    lastDose: sorted[0] ?? null,
-    previousDose: sorted[1] ?? null,
-    doseCount: sorted.length,
+    lastDose: takenSorted[0] ?? null,
+    previousDose: takenSorted[1] ?? null,
+    doseCount: takenSorted.length,
     nextDoseDate: curve.nextDoseDate,
     daysUntilNextDose: curve.daysUntilNextDose,
     isDue: curve.daysUntilNextDose !== null && curve.daysUntilNextDose <= 0,
     avgFoodNoise7d: avg(noise7),
     avgFoodNoisePrior7d: avg(noisePrior),
     topSideEffects,
-    recommendedSite: recommendNextInjectionSite(sorted),
+    recommendedSite: recommendNextInjectionSite(takenSorted),
     currentLevelMg: curve.currentLevelMg,
   };
 }
