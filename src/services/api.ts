@@ -53,6 +53,8 @@ function appendSecretQueryParam(url: string, apiSecret?: string): string {
   return `${url}${sep}token=${encodeURIComponent(token)}`;
 }
 
+const postFetchUnsupportedUrls = new Set<string>();
+
 /**
  * Preferred read transport: POST `{ action: 'fetch', token }` with text/plain body.
  * Keeps the API secret out of URLs/logs/history and works even when the deployment is
@@ -71,7 +73,7 @@ async function fetchSyncData(
     return data;
   };
 
-  if (!forceGet) {
+  if (!forceGet && !postFetchUnsupportedUrls.has(trimmedUrl)) {
     try {
       const body = token ? { action: 'fetch', token } : { action: 'fetch' };
       const res = await fetch(trimmedUrl, {
@@ -97,7 +99,9 @@ async function fetchSyncData(
         Array.isArray(data?.exercises) ||
         typeof data?.schemaVersion === 'number';
       if (looksLikeSyncPayload) return validate(data);
+      postFetchUnsupportedUrls.add(trimmedUrl);
     } catch (err) {
+      if (signal.aborted) throw err;
       const msg = err instanceof Error ? err.message : String(err);
       if (/unauthorized/i.test(msg)) throw err;
       // Network / unsupported POST action -> try legacy GET below
@@ -136,7 +140,7 @@ export async function fetchQueueAndExercises(
   }
 
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 15000);
+  const timeout = window.setTimeout(() => controller.abort(), 35000);
 
   try {
     const token = (options?.apiSecret ?? loadSettings().apiSecret ?? '').trim();
@@ -212,7 +216,7 @@ async function postAppsScriptJson(
   }
 
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 15000);
+  const timeout = window.setTimeout(() => controller.abort(), 25000);
   const token = (apiSecret ?? loadSettings().apiSecret ?? '').trim();
   const payloadWithAuth = token ? { ...bodyObj, token } : bodyObj;
 

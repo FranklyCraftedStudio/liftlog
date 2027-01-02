@@ -2300,16 +2300,17 @@ function readLegacyMedicationRows_(ss, tz, appRows) {
   skipNames[MEDICATION_SHEET_NAME] = true;
   skipNames[SAVED_LIBRARY_SHEET_NAME] = true;
 
-  // 1) Scan other tabs for a dose log table (Date + Dose columns).
+  // 1) Scan non-weekly tabs for a dedicated dose log table (Date + Dose columns).
+  // Skip "Wk of ..." tabs because Dashboard weekly summaries already cover them and
+  // calling getDisplayValues() across every weekly tab slows down Apps Script syncs.
   const sheets = ss.getSheets();
   for (let s = 0; s < sheets.length; s++) {
     const sh = sheets[s];
     const name = sh.getName();
-    if (skipNames[name]) continue;
+    if (skipNames[name] || name.indexOf('Wk of ') === 0) continue;
     const lastRow = sh.getLastRow();
     if (lastRow < 2) continue;
-    const isWeekly = name.indexOf('Wk of ') === 0;
-    const maxRows = Math.min(lastRow, isWeekly ? 30 : 200);
+    const maxRows = Math.min(lastRow, 120);
     const lastCol = Math.min(Math.max(sh.getLastColumn(), 1), 14);
     const values = sh.getRange(1, 1, maxRows, lastCol).getDisplayValues();
     for (let r = 0; r < values.length; r++) {
