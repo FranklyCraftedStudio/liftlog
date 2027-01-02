@@ -3875,6 +3875,21 @@ export function App() {
                 onSetWater={handleSetWater}
                 onCopyDayMeals={handleCopyDayMeals}
                 onCopyMealToDate={handleCopyMealToDate}
+                medicationLog={medicationLog}
+                medicationName={settings.medicationName}
+                medicationCadenceDays={settings.medicationCadenceDays}
+                onLogMedication={handleLogMedication}
+                onOpenMedicationTracker={() => {
+                  triggerHaptic(8, settings.hapticsEnabled);
+                  if (!settings.showMedicationTracking) {
+                    setSettings((prev) => {
+                      const updated = { ...prev, showMedicationTracking: true };
+                      saveSettings(updated);
+                      return updated;
+                    });
+                  }
+                  setActiveTab('stats');
+                }}
               />
             </div>
           ) : activeTab === 'stats' ? (

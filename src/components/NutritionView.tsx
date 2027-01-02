@@ -38,6 +38,8 @@ import type {
   ActivityBurnEntry,
   DailyNutritionStat,
   MealCategory,
+  MedicationLogEntry,
+  MedicationLogPayload,
   NutritionLogEntry,
   NutritionSource,
   SavedMeal,
@@ -54,6 +56,7 @@ import {
 import { triggerHaptic } from '../utils/feedback';
 import type { AddMealInitialMode } from './AddMealSheet';
 import { NumberStepper } from './NumberStepper';
+import { RetaTrendCard } from './RetaTrendCard';
 import { SortableGroup, SortableItem } from './Sortable';
 
 interface NutritionViewProps {
@@ -96,6 +99,11 @@ interface NutritionViewProps {
   onSetWater?: (dateIso: string, totalOz: number) => void;
   onCopyDayMeals?: (sourceDate: string, targetDate: string) => void;
   onCopyMealToDate?: (sourceDate: string, meal: MealCategory, targetDate: string) => void;
+  medicationLog?: MedicationLogEntry[];
+  medicationName?: string;
+  medicationCadenceDays?: number;
+  onLogMedication?: (payload: Omit<MedicationLogPayload, 'type'>) => void;
+  onOpenMedicationTracker?: () => void;
 }
 
 const SOURCE_LABELS: Record<NutritionSource, string> = {
@@ -148,6 +156,11 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
   onSetWater,
   onCopyDayMeals,
   onCopyMealToDate,
+  medicationLog = [],
+  medicationName,
+  medicationCadenceDays,
+  onLogMedication,
+  onOpenMedicationTracker,
 }) => {
   const today = getTodayISO();
   const isViewingToday = selectedDate === today;
@@ -738,6 +751,20 @@ export const NutritionView: React.FC<NutritionViewProps> = ({
           </button>
         </div>
       </section>
+      </SortableItem>
+
+      {/* Reta Trend & Active Dose Tracker Card */}
+      <SortableItem id="reta-trend">
+      <RetaTrendCard
+        entries={medicationLog}
+        medicationName={medicationName}
+        cadenceDays={medicationCadenceDays}
+        selectedDate={selectedDate}
+        todayIso={today}
+        hapticsEnabled={hapticsEnabled}
+        onLogMedication={onLogMedication}
+        onOpenFullTracker={onOpenMedicationTracker}
+      />
       </SortableItem>
 
       {/* Hydration, Fiber & Sodium Tracker */}
